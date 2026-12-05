@@ -1,16 +1,21 @@
-//! Text search: literal, case-insensitive, streamed per file.
+//! Text search: literal, case-insensitive, over every file of the index scope.
 //!
-//! Nothing is truncated: every matching line of every file reaches the host, so
-//! the same query always yields the same set. The host sorts the rows and shows
-//! as many as its own limit allows.
+//! The whole result is collected, ordered by `(rel path, line, column)` and only
+//! then cut to the host's limit: cutting a parallel walk short is what made the
+//! results differ from one run to the next, while cutting an ordered list keeps
+//! them identical.
 
 use crate::{Open, Writer};
 use ide_core::CancellationToken;
 use ide_search::{FileMatches, SearchContext, SearchQuery, SearchScope, search_filtered};
 use ise_types::{TextRow, TextSearchParams, TextSearchSummary};
+use parking_lot::Mutex;
 use serde_json::json;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// Rows per notification; the host renders them as they arrive.
+const CHUNK: usize = 200;
 
 pub(crate) fn run(
     open: &Arc<Open>,
@@ -26,8 +31,7 @@ pub(crate) fn run(
         include: Vec::new(),
         exclude: Vec::new(),
         scope: SearchScope::Project,
-        // No match budget: cutting the search short is what made results differ
-        // from one run to the next.
+        // No match budget: the cut is made below, on the ordered list.
         max_matches: u32::MAX,
         context: SearchContext::Any,
         include_excluded: false,
@@ -35,9 +39,8 @@ pub(crate) fn run(
         skip_large_files: false,
     };
 
-    let emitted = AtomicUsize::new(0);
     let files = AtomicU32::new(0);
-    let matches = AtomicU32::new(0);
+    let collected: Mutex<Vec<TextRow>> = Mutex::new(Vec::new());
     let mut cancelled = false;
 
     for root in &open.roots {
@@ -69,9 +72,7 @@ pub(crate) fn run(
                 return;
             }
             files.fetch_add(1, Ordering::Relaxed);
-            matches.fetch_add(items.len() as u32, Ordering::Relaxed);
-            emitted.fetch_add(items.len(), Ordering::Relaxed);
-            writer.notify("textSearchChunk", json!({ "requestId": params.request_id, "items": items }));
+            collected.lock().extend(items);
         };
         match search_filtered(root, &query, Some(&filter), &|_| None, cancel, &on_file) {
             Ok(summary) => cancelled |= summary.cancelled,
@@ -81,10 +82,23 @@ pub(crate) fn run(
         }
     }
 
+    let mut rows = collected.into_inner();
+    let matches = rows.len() as u32;
+    rows.sort_by(|a, b| {
+        a.rel_path.cmp(&b.rel_path).then(a.line.cmp(&b.line)).then(a.text_offset.cmp(&b.text_offset))
+    });
+    rows.dedup_by(|a, b| a.rel_path == b.rel_path && a.line == b.line && a.text_offset == b.text_offset);
+    let has_more = rows.len() > params.limit;
+    rows.truncate(params.limit);
+
+    for chunk in rows.chunks(CHUNK) {
+        writer.notify("textSearchChunk", json!({ "requestId": params.request_id, "items": chunk }));
+    }
+
     TextSearchSummary {
         files: files.load(Ordering::Relaxed),
-        matches: matches.load(Ordering::Relaxed),
-        limit_hit: false,
+        matches,
+        has_more,
         cancelled: cancelled || cancel.is_cancelled(),
     }
 }

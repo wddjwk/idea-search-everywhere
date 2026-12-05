@@ -50,6 +50,13 @@ pub struct SymbolSearchParams {
 pub struct TextSearchParams {
     pub request_id: String,
     pub query: String,
+    /// How many rows the host wants; the rest is reported through `has_more`.
+    #[serde(default = "default_text_limit")]
+    pub limit: usize,
+}
+
+fn default_text_limit() -> usize {
+    500
 }
 
 #[derive(Debug, Deserialize)]
@@ -133,7 +140,9 @@ pub struct Rows<T> {
 #[serde(rename_all = "camelCase")]
 pub struct TextSearchSummary {
     pub files: u32,
+    /// Every match found, including the ones the cut left out.
     pub matches: u32,
-    pub limit_hit: bool,
+    /// Whether matches were cut to the requested limit.
+    pub has_more: bool,
     pub cancelled: bool,
 }

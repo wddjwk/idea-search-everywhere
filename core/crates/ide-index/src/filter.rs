@@ -117,6 +117,13 @@ pub(crate) struct Found {
     pub ignored: bool,
 }
 
+/// What one walk saw: the files it lists and every folder it descended into.
+#[derive(Default)]
+pub(crate) struct Walked {
+    pub files: Vec<Found>,
+    pub dirs: Vec<PathBuf>,
+}
+
 pub(crate) fn mtime_of(meta: &std::fs::Metadata) -> u64 {
     meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64)
 }
@@ -159,7 +166,9 @@ impl PathFilter {
     /// Stable fingerprint of the persisted-scope configuration; a start-up
     /// snapshot is only trusted when this still matches.
     pub(crate) fn stamp(&self) -> String {
-        let mut stamp = format!("ignored_folders=names\ninclude_root={}\n", self.config.0.include_root);
+        // The marker names the walk's behaviour, so a snapshot written by an
+        // older walk (which pruned ignored folders) is never trusted.
+        let mut stamp = format!("ignored_folders=listed\ninclude_root={}\n", self.config.0.include_root);
         for folder in &self.config.0.folders {
             stamp.push_str(&folder.to_string_lossy());
             stamp.push('\n');
@@ -299,12 +308,6 @@ impl PathFilter {
         Some(builder)
     }
 
-    /// All directories at or below `dir` that the index would walk, in walk order.
-    pub(crate) fn dirs(&self, dir: &Path) -> Vec<PathBuf> {
-        let Some(builder) = self.walker(dir) else { return Vec::new() };
-        builder.build().flatten().filter(|e| e.file_type().is_some_and(|t| t.is_dir())).map(|e| e.into_path()).collect()
-    }
-
     /// The folders directly in `dir` that the index would walk.
     pub(crate) fn child_dirs(&self, dir: &Path) -> Vec<PathBuf> {
         let Some(mut builder) = self.walker(dir) else { return Vec::new() };
@@ -338,20 +341,22 @@ impl PathFilter {
         matches.into_inner()
     }
 
-    /// All indexable files at or below `dir`, walked in parallel.
-    /// Stops early (returning what was found so far) once `cancel` is set.
-    pub(crate) fn walk(&self, dir: &Path, cancel: &AtomicBool) -> Vec<Found> {
+    /// All indexable files at or below `dir`, walked in parallel, with every
+    /// folder seen on the way. Stops early (returning what was found so far)
+    /// once `cancel` is set.
+    pub(crate) fn walk(&self, dir: &Path, cancel: &AtomicBool) -> Walked {
         self.walk_to(dir, None, cancel)
     }
 
-    /// The indexable files directly in `dir`, classified by the same rules as [`Self::walk`].
-    pub(crate) fn list_dir(&self, dir: &Path) -> Vec<Found> {
+    /// The indexable files directly in `dir` and the folders next to them,
+    /// classified by the same rules as [`Self::walk`].
+    pub(crate) fn list_dir(&self, dir: &Path) -> Walked {
         self.walk_to(dir, Some(1), &AtomicBool::new(false))
     }
 
-    fn walk_to(&self, dir: &Path, max_depth: Option<usize>, cancel: &AtomicBool) -> Vec<Found> {
-        let Some(mut builder) = self.walker(dir) else { return Vec::new() };
-        let Some((root, _)) = self.base_of(dir) else { return Vec::new() };
+    fn walk_to(&self, dir: &Path, max_depth: Option<usize>, cancel: &AtomicBool) -> Walked {
+        let Some(mut builder) = self.walker(dir) else { return Walked::default() };
+        let Some((root, _)) = self.base_of(dir) else { return Walked::default() };
         // Keep the matcher's root at the content root, even for a watcher scan
         // starting inside an ignored folder, so ancestor rules still apply.
         let matcher = WalkBuilder::new(root)
@@ -360,10 +365,10 @@ impl PathFilter {
             .build_matchers()
             .pop()
             .expect("one content root");
-        let (tx, rx) = mpsc::channel::<Vec<Found>>();
+        let (tx, rx) = mpsc::channel::<(Vec<Found>, Vec<PathBuf>)>();
         builder.max_depth(max_depth).build_parallel().run(|| {
             let mut matcher = matcher.clone();
-            let mut batch = Batch { tx: tx.clone(), items: Vec::with_capacity(256) };
+            let mut batch = Batch { tx: tx.clone(), items: Vec::with_capacity(256), dirs: Vec::new() };
             Box::new(move |entry| {
                 if cancel.load(Ordering::Relaxed) {
                     return WalkState::Quit;
@@ -373,10 +378,13 @@ impl PathFilter {
                 if rel.as_os_str().is_empty() {
                     return WalkState::Continue;
                 }
-                // An ignored folder is skipped whole; a scattered ignored file is
-                // still listed, by name only.
-                if entry.file_type().is_some_and(|t| t.is_dir()) && matcher.matched(rel, true).is_ignore() {
-                    return WalkState::Skip;
+                // An ignored folder is still descended into: its files are listed
+                // by name like any other ignored file. Matching it here keeps the
+                // ancestor rules cached for everything below.
+                if entry.file_type().is_some_and(|t| t.is_dir()) {
+                    matcher.matched(rel, true);
+                    batch.dirs.push(entry.into_path());
+                    return WalkState::Continue;
                 }
                 if entry.file_type().is_some_and(|t| t.is_file())
                     && let Ok(meta) = entry.metadata()
@@ -389,27 +397,39 @@ impl PathFilter {
                         ignored,
                     });
                 }
-                if batch.items.len() >= 256 && batch.tx.send(std::mem::take(&mut batch.items)).is_err() {
+                if batch.items.len() >= 256 && batch.send().is_err() {
                     return WalkState::Quit;
                 }
                 WalkState::Continue
             })
         });
         drop(tx);
-        rx.into_iter().flatten().collect()
+        let mut walked = Walked::default();
+        for (files, dirs) in rx {
+            walked.files.extend(files);
+            walked.dirs.extend(dirs);
+        }
+        walked
     }
 }
 
 /// Per-walker-thread buffer; the remainder is sent when the walker drops the visitor.
 struct Batch {
-    tx: mpsc::Sender<Vec<Found>>,
+    tx: mpsc::Sender<(Vec<Found>, Vec<PathBuf>)>,
     items: Vec<Found>,
+    dirs: Vec<PathBuf>,
+}
+
+impl Batch {
+    fn send(&mut self) -> Result<(), mpsc::SendError<(Vec<Found>, Vec<PathBuf>)>> {
+        self.tx.send((std::mem::take(&mut self.items), std::mem::take(&mut self.dirs)))
+    }
 }
 
 impl Drop for Batch {
     fn drop(&mut self) {
-        if !self.items.is_empty() {
-            let _ = self.tx.send(std::mem::take(&mut self.items));
+        if !self.items.is_empty() || !self.dirs.is_empty() {
+            let _ = self.send();
         }
     }
 }
@@ -446,8 +466,12 @@ mod tests {
             &vec![].into(),
             &["**/node_modules".into(), "target".into(), "/build".into(), "docs/**".into()],
         );
-        let mut found: Vec<String> =
-            filter.walk(&root, &AtomicBool::new(false)).iter().filter_map(|f| filter.rel(&f.path)).collect();
+        let mut found: Vec<String> = filter
+            .walk(&root, &AtomicBool::new(false))
+            .files
+            .iter()
+            .filter_map(|f| filter.rel(&f.path))
+            .collect();
         found.sort();
         assert_eq!(found, vec![".github/workflows/ci.yml", ".gitignore", "src/a.rs", "src/deep/b.rs"]);
 
@@ -460,7 +484,7 @@ mod tests {
     }
 
     #[test]
-    fn ignored_files_are_listed_by_name_only_and_ignored_folders_are_skipped() {
+    fn ignored_files_and_folders_are_listed_by_name_only() {
         let dir = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(dir.path()).unwrap();
         for f in [
@@ -499,28 +523,38 @@ src/local/
         let filter = PathFilter::new(&root, &vec![].into(), &["**/node_modules".into(), "**/.DS_Store".into()]);
         let mut found: Vec<(String, bool)> = filter
             .walk(&root, &AtomicBool::new(false))
+            .files
             .iter()
             .filter_map(|f| Some((filter.rel(&f.path)?, f.ignored)))
             .collect();
         found.sort();
+        // Everything below an ignored folder is listed by name, flagged ignored.
         let expected = [
             (".env", true),
             (".gitignore", false),
+            ("build/nested/deep.rs", true),
+            ("build/out.rs", true),
+            ("logs/app.log", true),
             ("pkg/.gitignore", false),
             ("pkg/gen.rs", true),
             ("pkg/keep.rs", false),
             ("src/a.rs", false),
             ("src/debug.log", true),
+            ("src/local/secrets.json", true),
         ];
         assert_eq!(found, expected.map(|(p, i)| (p.to_owned(), i)));
 
         // One directory at a time (watcher updates): same classification, no descent.
-        let mut listed: Vec<(String, bool)> =
-            filter.list_dir(&root.join("pkg")).iter().filter_map(|f| Some((filter.rel(&f.path)?, f.ignored))).collect();
+        let mut listed: Vec<(String, bool)> = filter
+            .list_dir(&root.join("pkg"))
+            .files
+            .iter()
+            .filter_map(|f| Some((filter.rel(&f.path)?, f.ignored)))
+            .collect();
         listed.sort();
         let expected = [("pkg/.gitignore", false), ("pkg/gen.rs", true), ("pkg/keep.rs", false)];
         assert_eq!(listed, expected.map(|(p, i)| (p.to_owned(), i)));
-        let top: Vec<String> = filter.list_dir(&root).iter().filter_map(|f| filter.rel(&f.path)).collect();
+        let top: Vec<String> = filter.list_dir(&root).files.iter().filter_map(|f| filter.rel(&f.path)).collect();
         assert!(top.iter().all(|p| !p.contains('/')), "{top:?}");
 
         for rel in
@@ -528,7 +562,11 @@ src/local/
         {
             assert!(!filter.is_excluded(&root.join(rel)), "{rel}");
         }
-        assert!(filter.list_dir(&root.join("src/local")).is_empty(), "an ignored folder is skipped whole");
+        let local = filter.list_dir(&root.join("src/local"));
+        assert!(
+            local.files.iter().all(|f| f.ignored) && !local.files.is_empty(),
+            "an ignored folder is listed by name only"
+        );
     }
 
     #[test]
@@ -549,21 +587,32 @@ tmp/
         let filter = PathFilter::new(&root, &vec![].into(), &[]);
         let mut found: Vec<(String, bool)> = filter
             .walk(&root, &AtomicBool::new(false))
+            .files
             .iter()
             .filter_map(|f| Some((filter.rel(&f.path)?, f.ignored)))
             .collect();
         found.sort();
-        // Root-anchored `/build/` ignores only the root `build/` tree. Unanchored
-        // `tmp/` is also filename-only. A nested directory named `build` is kept.
+        // Root-anchored `/build/` ignores only the root `build/` tree, whose files
+        // are still listed. Unanchored `tmp/` is filename-only too. A nested
+        // directory named `build` is kept.
         assert_eq!(
             found,
-            [(".gitignore", false), ("packages/foo/build/x.rs", false), ("src/a.rs", false)]
-                .map(|(p, i)| (p.to_owned(), i))
+            [
+                (".gitignore", false),
+                ("build/gen.rs", true),
+                ("build/nested/out.rs", true),
+                ("packages/foo/build/x.rs", false),
+                ("src/a.rs", false),
+                ("tmp/scratch.rs", true),
+            ]
+            .map(|(p, i)| (p.to_owned(), i))
         );
         for rel in ["build/gen.rs", "build/nested/out.rs", "packages/foo/build/x.rs", "tmp/scratch.rs", "src/a.rs"] {
             assert!(!filter.is_excluded(&root.join(rel)), "{rel}");
         }
-        assert!(filter.list_dir(&root.join("build")).is_empty(), "the ignored build folder is not walked");
+        let build = filter.list_dir(&root.join("build"));
+        assert!(build.files.iter().all(|f| f.ignored), "the ignored build folder is listed by name only");
+        assert!(build.dirs.contains(&root.join("build/nested")));
     }
 
     #[test]
@@ -582,11 +631,12 @@ tmp/
         let filter = PathFilter::new(&root, &vec![].into(), &[]);
         let mut found: Vec<(String, bool)> = filter
             .walk(&root, &AtomicBool::new(false))
+            .files
             .iter()
             .filter_map(|f| Some((filter.rel(&f.path)?, f.ignored)))
             .collect();
         found.sort();
-        assert_eq!(found, [("src/a.rs", false)].map(|(p, i)| (p.to_owned(), i)));
+        assert_eq!(found, [("build/gen.rs", true), ("src/a.rs", false)].map(|(p, i)| (p.to_owned(), i)));
     }
 
     #[test]
@@ -603,9 +653,9 @@ tmp/
         let root = base.join("projects/nested");
         let filter = PathFilter::new(&root, &vec![].into(), &[]);
         let mut found: Vec<String> =
-            filter.walk(&root, &AtomicBool::new(false)).iter().filter_map(|f| filter.rel(&f.path)).collect();
+            filter.walk(&root, &AtomicBool::new(false)).files.iter().filter_map(|f| filter.rel(&f.path)).collect();
         found.sort();
-        assert_eq!(found, [".gitignore", "src/a.rs"]);
+        assert_eq!(found, [".gitignore", "out/x.rs", "src/a.rs"]);
     }
 
     #[test]
@@ -621,11 +671,11 @@ tmp/
         assert_eq!(filter.roots().count(), 2, "roots inside the project are not extra roots");
         let mut found: Vec<String> = filter
             .roots()
-            .flat_map(|r| filter.walk(r, &AtomicBool::new(false)))
+            .flat_map(|r| filter.walk(r, &AtomicBool::new(false)).files)
             .filter_map(|f| filter.rel(&f.path))
             .collect();
         found.sort();
-        assert_eq!(found, ["shared-lib/.gitignore", "shared-lib/src/b.rs", "src/a.rs"]);
+        assert_eq!(found, ["shared-lib/.gitignore", "shared-lib/out/x.rs", "shared-lib/src/b.rs", "src/a.rs"]);
         assert_eq!(filter.store_key(&shared.join("src/b.rs")), None, "extra roots are not persisted");
         assert_eq!(filter.store_key(&root.join("src/a.rs")).as_deref(), Some("src/a.rs"));
         assert!(!filter.is_excluded(&shared.join("src/new.rs")));
@@ -651,7 +701,7 @@ tmp/
         let filter = PathFilter::new(&root, &roots, &["/target".into()]);
         let mut found: Vec<String> = filter
             .roots()
-            .flat_map(|r| filter.walk(r, &AtomicBool::new(false)))
+            .flat_map(|r| filter.walk(r, &AtomicBool::new(false)).files)
             .filter_map(|f| filter.rel(&f.path))
             .collect();
         found.sort();
@@ -683,18 +733,24 @@ tmp/
         assert_eq!(filter.roots().count(), 2, "a folder the root's walk covers is not a root of its own");
         let mut found: Vec<String> = filter
             .roots()
-            .flat_map(|r| filter.walk(r, &AtomicBool::new(false)))
+            .flat_map(|r| filter.walk(r, &AtomicBool::new(false)).files)
             .filter_map(|f| filter.rel(&f.path))
             .collect();
         found.sort();
-        assert_eq!(found, [".wt/feature/.gitignore", ".wt/feature/src/b.rs", "lib/d.rs", "src/a.rs"]);
+        assert_eq!(
+            found,
+            [".wt/feature/.gitignore", ".wt/feature/out/c.rs", ".wt/feature/src/b.rs", "lib/d.rs", "src/a.rs"]
+        );
         assert_eq!(filter.store_key(&nested.join("src/b.rs")), None, "extra roots are not persisted");
         assert!(!filter.is_excluded(&nested.join("src/new.rs")));
         assert!(!filter.is_excluded(&nested.join("out/new.rs")));
         assert!(!filter.is_excluded(&root.join(".wt/other/x.rs")));
-        let own_files = filter.walk(&nested, &AtomicBool::new(false));
+        let own_files = filter.walk(&nested, &AtomicBool::new(false)).files;
         assert!(!own_files.iter().find(|f| f.path == nested.join("src/b.rs")).unwrap().ignored);
-        assert!(own_files.iter().all(|f| !f.path.starts_with(nested.join("out"))), "its own ignored folder is skipped");
+        assert!(
+            own_files.iter().filter(|f| f.path.starts_with(nested.join("out"))).all(|f| f.ignored),
+            "its own ignored folder is listed by name only"
+        );
     }
 
     #[test]
@@ -712,17 +768,21 @@ tmp/
         std::fs::write(root.join(".gitignore"), "notes/\ninternal/\n").unwrap();
         let globs: Vec<String> = excluded.iter().map(|p| format!("/{p}")).collect();
         let filter = PathFilter::new(&root, &vec![].into(), &globs);
-        let mut found = filter.walk(&root, &AtomicBool::new(false));
+        let walked = filter.walk(&root, &AtomicBool::new(false));
+        let mut found = walked.files;
         found.sort_by(|a, b| a.path.cmp(&b.path));
-        assert_eq!(found.iter().map(|f| filter.rel(&f.path).unwrap()).collect::<Vec<_>>(), [".gitignore"]);
+        assert_eq!(
+            found.iter().map(|f| filter.rel(&f.path).unwrap()).collect::<Vec<_>>(),
+            [".gitignore", "internal/build/source.ts", "notes/nested/todo.ts"]
+        );
         assert!(found[1..].iter().all(|f| f.ignored));
-        let dirs = filter.dirs(&root);
+        let dirs = walked.dirs;
         assert!(dirs.contains(&root.join("notes/nested")));
         for folder in excluded {
             let subtree = root.join(folder).join("nested");
             assert!(filter.is_excluded(&subtree));
-            assert!(filter.walk(&subtree, &AtomicBool::new(false)).is_empty());
-            assert!(filter.list_dir(&subtree).is_empty());
+            assert!(filter.walk(&subtree, &AtomicBool::new(false)).files.is_empty());
+            assert!(filter.list_dir(&subtree).files.is_empty());
             assert!(!dirs.iter().any(|d| d.starts_with(root.join(folder))));
         }
     }

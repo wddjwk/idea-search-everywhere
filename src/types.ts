@@ -77,8 +77,10 @@ export interface TextSearchDone {
   requestId: string;
   summary: {
     files: number;
+    /** Every match found, including the ones the sidecar left out. */
     matches: number;
-    limitHit: boolean;
+    /** Whether the sidecar cut the matches to the requested limit. */
+    hasMore: boolean;
     cancelled: boolean;
   };
 }

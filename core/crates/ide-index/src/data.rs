@@ -575,9 +575,9 @@ impl SymTable {
 pub(crate) struct IndexData {
     pub files: Vec<Option<FileEntry>>,
     by_path: HashMap<PathBuf, u32>,
-    /// Every folder holding an indexed file at any depth, keyed by its `rel` with a
-    /// trailing `/`: its absolute path, the number of files below it, and its row in
-    /// [`HotDirs`].
+    /// Every folder the walks saw, keyed by its `rel` with a trailing `/`: its
+    /// absolute path, the number of indexed files below it (zero for a folder
+    /// that holds none), and its row in [`HotDirs`].
     pub dirs: HashMap<Box<str>, (PathBuf, u32, u32)>,
     /// Compact query-time view of `files`, kept in sync by `insert`/`remove`.
     pub hot: HotFiles,
@@ -774,20 +774,42 @@ impl IndexData {
         self.compact_if_needed();
     }
 
+    /// Adds a folder the walk saw. Folders are searchable whether or not they
+    /// hold an indexed file, so a row may sit at a count of zero.
+    pub(crate) fn add_dir(&mut self, rel: &str, path: &Path) {
+        if self.dirs.contains_key(rel) {
+            return;
+        }
+        let row = self.dirs_hot.push(rel, path);
+        self.dirs.insert(rel.into(), (path.to_owned(), 0, row));
+    }
+
+    /// Drops the folder rows below any of `scope` that the walk no longer saw.
+    pub(crate) fn prune_dirs(&mut self, seen: &HashSet<Box<str>>, scope: &[PathBuf]) {
+        let doomed: Vec<Box<str>> = self
+            .dirs
+            .iter()
+            .filter(|(rel, (path, _, _))| !seen.contains(*rel) && scope.iter().any(|dir| path.starts_with(dir)))
+            .map(|(rel, _)| rel.clone())
+            .collect();
+        for rel in doomed {
+            if let Some((_, _, row)) = self.dirs.remove(&rel) {
+                self.dirs_hot.remove(row, &mut self.dirs);
+            }
+        }
+    }
+
     pub(crate) fn remove(&mut self, path: &Path) -> Option<FileEntry> {
         let slot = self.by_path.remove(path)?;
         let old = self.files[slot as usize].take()?;
         self.free.push(slot);
         self.hot.remove(slot);
         self.syms.free(old.sym_start, old.sym_len);
+        // The folder rows stay: a folder that lost its last file is still a folder.
         for (rel, _) in ancestors(&old) {
-            let Some(dir) = self.dirs.get_mut(rel) else { continue };
-            dir.1 -= 1;
-            if dir.1 > 0 {
-                continue;
+            if let Some(dir) = self.dirs.get_mut(rel) {
+                dir.1 = dir.1.saturating_sub(1);
             }
-            let Some((_, _, row)) = self.dirs.remove(rel) else { continue };
-            self.dirs_hot.remove(row, &mut self.dirs);
         }
         self.file_count -= 1;
         self.symbol_count -= old.sym_len;
@@ -795,8 +817,8 @@ impl IndexData {
         Some(old)
     }
 
-    /// Removes every file at or below any of `dirs` in a single pass over the
-    /// indexed paths; returns their paths.
+    /// Removes every file at or below any of `dirs`, and the folder rows with
+    /// them, in a single pass over the indexed paths; returns the file paths.
     pub(crate) fn remove_trees(&mut self, dirs: &HashSet<PathBuf>) -> Vec<PathBuf> {
         #[cfg(test)]
         {
@@ -804,7 +826,19 @@ impl IndexData {
         }
         let doomed: Vec<PathBuf> =
             self.by_path.keys().filter(|p| p.ancestors().any(|a| dirs.contains(a))).cloned().collect();
-        doomed.into_iter().filter(|p| self.remove(p).is_some()).collect()
+        let removed = doomed.into_iter().filter_map(|p| self.remove(&p)).map(|e| e.path).collect();
+        let folders: Vec<Box<str>> = self
+            .dirs
+            .iter()
+            .filter(|(_, (path, _, _))| dirs.iter().any(|dir| path.starts_with(dir)))
+            .map(|(rel, _)| rel.clone())
+            .collect();
+        for rel in folders {
+            if let Some((_, _, row)) = self.dirs.remove(&rel) {
+                self.dirs_hot.remove(row, &mut self.dirs);
+            }
+        }
+        removed
     }
 
     /// Reclaims the space of replaced/removed files once it dominates a table.
@@ -911,11 +945,10 @@ mod tests {
             assert!(e.sym_len == 0 || (e.sym_start as usize) < d.syms.head.len());
             assert!(e.sym_start + e.sym_len <= d.syms.head.len() as u32);
         }
-        for (rel, (path, count, row)) in &d.dirs {
+        for (rel, (path, _, row)) in &d.dirs {
             let row = &d.dirs_hot.rows[*row as usize];
             assert_eq!(row.rel(d.dirs_hot.text()), &**rel);
             assert_eq!(&row.path, path);
-            assert!(*count > 0);
             let trimmed = &rel[..rel.len() - 1];
             let name = &trimmed[row.name_start as usize..];
             assert_eq!(row.name_mask, char_mask(name));
@@ -955,7 +988,8 @@ mod tests {
         assert_eq!(d.dirs["a/b/"].0, PathBuf::from("/r/a/b"));
         assert_consistent(&d);
         d.remove(Path::new("/r/a/b/c.rs"));
-        assert!(!d.dirs.contains_key("a/b/"));
+        // The folder outlives its last file: it is a folder all the same.
+        assert_eq!(d.dirs["a/b/"].1, 0);
         assert_consistent(&d);
         d.remove_trees(&path_set(&["/r/a"]));
         assert!(d.dirs.is_empty());

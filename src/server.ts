@@ -28,11 +28,18 @@ export class Server {
   private readonly listeners = new Map<string, Set<Listener>>();
   private buffer = "";
   private closed = false;
+  /** Resolves when the process of the current `start()` goes away. */
+  private exit = new Promise<void>(() => {});
 
   constructor(
     private readonly extensionPath: string,
     private readonly output: { appendLine(line: string): void },
   ) {}
+
+  /** Resolves when the sidecar process exits; a search racing it must not wait forever. */
+  get exited(): Promise<void> {
+    return this.exit;
+  }
 
   /** Where the packaged binary lives; `ISE_SERVER_BIN` overrides it for development. */
   static binaryPath(extensionPath: string): string {
@@ -55,6 +62,8 @@ export class Server {
     const bin = Server.binaryPath(this.extensionPath);
     this.output.appendLine(`starting ${bin}`);
     this.child = spawn(bin, [], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    let gone: () => void = () => {};
+    this.exit = new Promise<void>((resolve) => (gone = resolve));
     this.child.stdout.setEncoding("utf8");
     this.child.stdout.on("data", (chunk: string) => this.consume(chunk));
     this.child.stderr.setEncoding("utf8");
@@ -67,6 +76,7 @@ export class Server {
       for (const { reject } of this.pending.values()) reject(error);
       this.pending.clear();
       this.child = undefined;
+      gone();
     });
   }
 
@@ -161,8 +171,8 @@ export class Server {
     return this.request("searchSymbols", { query, family, limit });
   }
 
-  textSearch(requestId: string, query: string): Promise<TextSearchResult> {
-    return this.request("textSearch", { requestId, query });
+  textSearch(requestId: string, query: string, limit: number): Promise<TextSearchResult> {
+    return this.request("textSearch", { requestId, query, limit });
   }
 
   cancelTextSearch(requestId: string): Promise<void> {

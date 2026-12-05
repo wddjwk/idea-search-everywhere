@@ -217,7 +217,7 @@ impl Server {
     fn text_search(self: &Arc<Self>, params: Value) -> Result<Value, String> {
         let params: TextSearchParams = parse(params)?;
         let Some(open) = self.open.read().clone() else {
-            return Ok(json!({ "files": 0, "matches": 0, "limitHit": false, "cancelled": false }));
+            return Ok(json!({ "files": 0, "matches": 0, "hasMore": false, "cancelled": false }));
         };
         // A newer query for the same popup cancels the one still running.
         let mut running = self.text.lock();

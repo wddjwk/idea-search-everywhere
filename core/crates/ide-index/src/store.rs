@@ -491,8 +491,9 @@ impl Store {
         let mut snap = Snapshot { filter: filter.stamp(), stamp: self.stamp.clone(), ..Default::default() };
         let mut dirs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         dirs.insert(String::new());
-        for dir in filter.dirs(root) {
-            if let Ok(rel) = dir.strip_prefix(root) {
+        // The folder rows are the walks' own: every folder below the root is one of them.
+        for (path, _, _) in data.dirs.values() {
+            if let Ok(rel) = path.strip_prefix(root) {
                 dirs.insert(rel.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_owned());
             }
         }

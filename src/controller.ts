@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import type { Filters } from "./filters";
+import { hiddenFormat, hiddenGlob, settingsGlobs } from "./filters";
 import { byScore, matchText, mixItems, type Weighted } from "./rank";
 import type { Server } from "./server";
 import { inAllSymbolsSection, MIXED } from "./taxonomy";
@@ -13,6 +14,8 @@ const RECENT_LIMIT = 15;
 const MORE_STEP = 25;
 /** Text search needs at least this many characters. */
 const MIN_TEXT_QUERY = 2;
+/** The sidecar never sends more text rows than this unless the section asks for more. */
+const TEXT_FETCH = 500;
 
 export interface ActionRow {
   id: string;
@@ -82,6 +85,8 @@ export class Query {
   private generation = 0;
   private textRequestId: string | undefined;
   private disposed = false;
+  /** The settings globs of the running query; the funnel filters rows with them. */
+  private globs: string[] = [];
 
   constructor(
     private readonly server: Server,
@@ -100,6 +105,11 @@ export class Query {
     const id = this.textRequestId;
     this.textRequestId = undefined;
     void this.server.cancelTextSearch(id).catch(() => undefined);
+  }
+
+  /** Whether the funnel hides a row of this path; the index scope never changes with it. */
+  private hidden(relPath: string): boolean {
+    return hiddenFormat(relPath, this.filters) || hiddenGlob(relPath, this.filters, this.globs);
   }
 
   private limitFor(section: Section, tab: Tab): number {
@@ -127,28 +137,34 @@ export class Query {
   }
 
   /**
-   * Runs `query` for `tab`, calling `onChange` every time a section answers.
-   * A newer call cancels the previous one, whose results are then dropped.
+   * Runs `query` for `tab`, calling `onChange` every time a section answers and
+   * once more, with `settled`, when the last one has. A newer call cancels the
+   * previous one, whose results are then dropped.
    */
-  async run(tab: Tab, query: string, onChange: () => void): Promise<void> {
+  async run(tab: Tab, query: string, onChange: (settled: boolean) => void): Promise<void> {
     const generation = ++this.generation;
     this.cancelText();
     this.sections.clear();
     this.hasMore.clear();
+    this.globs = settingsGlobs();
     const live = () => !this.disposed && generation === this.generation;
 
     const trimmed = query.trim();
     if (!trimmed) {
-      if (tab === "all" || tab === "files") {
+      if ((tab === "all" || tab === "files") && !this.filters.hiddenSections.includes("files")) {
         try {
           const { items } = await this.server.recentFiles(RECENT_LIMIT);
           if (!live()) return;
-          this.put("files", items.map((row) => this.fileRow(row)), false);
+          this.put(
+            "files",
+            items.filter((row) => !this.hidden(row.relPath)).map((row) => this.fileRow(row)),
+            false,
+          );
         } catch {
           if (live()) this.put("files", [], false);
         }
       }
-      onChange();
+      onChange(true);
       return;
     }
 
@@ -156,7 +172,9 @@ export class Query {
     if (tab === "all") {
       for (const section of MIXED) if (!this.filters.hiddenSections.includes(section)) wanted.add(section);
     } else {
-      wanted.add(tabSection(tab));
+      // A hidden section stays hidden on its own tab too: the funnel is not tab-specific.
+      const section = tabSection(tab);
+      if (!this.filters.hiddenSections.includes(section)) wanted.add(section);
     }
 
     const jobs: Promise<void>[] = [];
@@ -168,7 +186,7 @@ export class Query {
     if (wanted.has("text") && trimmed.length >= MIN_TEXT_QUERY) jobs.push(this.text(trimmed, tab, live, onChange));
 
     await Promise.all(jobs);
-    if (live()) onChange();
+    if (live()) onChange(true);
   }
 
   private fileRow(row: FileRow): Row {
@@ -181,7 +199,7 @@ export class Query {
     query: string,
     tab: Tab,
     live: () => boolean,
-    onChange: () => void,
+    onChange: (settled: boolean) => void,
   ): Promise<void> {
     const limit = this.limitFor(family, tab);
     // The All tab's symbol section leaves types and functions out: they have
@@ -193,35 +211,33 @@ export class Query {
       const kept = items.filter((item) => !allTab || inAllSymbolsSection(item.kind));
       const rows = kept.slice(0, limit).map<Row>((row: SymbolRow) => ({ kind: "symbol", section: family, row }));
       this.put(family, rows, hasMore || kept.length > rows.length);
-      onChange();
+      onChange(false);
     } catch {
       if (live()) this.put(family, [], false);
     }
   }
 
-  private async files(query: string, tab: Tab, live: () => boolean, onChange: () => void): Promise<void> {
+  private async files(query: string, tab: Tab, live: () => boolean, onChange: (settled: boolean) => void): Promise<void> {
     const limit = this.limitFor("files", tab);
-    // Folders only belong to the Files tab; the All tab's file section is files alone.
-    const dirsWanted = tab === "files";
     try {
-      const [files, dirs] = await Promise.all([
-        this.server.searchFiles(query, limit),
-        dirsWanted ? this.server.searchDirs(query, limit) : Promise.resolve({ items: [], hasMore: false }),
-      ]);
+      const [files, dirs] = await Promise.all([this.server.searchFiles(query, limit), this.server.searchDirs(query, limit)]);
       if (!live()) return;
+      // Folders rank with the files; on equal scores the file comes first.
       const merged = [
-        ...files.items.map((row) => ({ score: row.score, row: this.fileRow(row) })),
-        ...dirs.items.map((row) => ({ score: row.score, row: { kind: "dir", section: "files", row } as Row })),
-      ].sort((a, b) => b.score - a.score);
+        ...files.items.map((row) => ({ score: row.score, folder: false, row: this.fileRow(row) })),
+        ...dirs.items.map((row) => ({ score: row.score, folder: true, row: { kind: "dir", section: "files", row } as Row })),
+      ]
+        .filter((entry) => !this.hidden(relPathOf(entry.row)))
+        .sort((a, b) => b.score - a.score || Number(a.folder) - Number(b.folder));
       const rows = merged.slice(0, limit).map((entry) => entry.row);
       this.put("files", rows, files.hasMore || dirs.hasMore || merged.length > rows.length);
-      onChange();
+      onChange(false);
     } catch {
       if (live()) this.put("files", [], false);
     }
   }
 
-  private async actions(query: string, tab: Tab, live: () => boolean, onChange: () => void): Promise<void> {
+  private async actions(query: string, tab: Tab, live: () => boolean, onChange: (settled: boolean) => void): Promise<void> {
     const limit = this.limitFor("actions", tab);
     const all = await collectActions(this.showInternalCommands);
     if (!live()) return;
@@ -240,15 +256,17 @@ export class Query {
         category: action.category,
       }));
     this.put("actions", rows, matched.length > rows.length);
-    onChange();
+    onChange(false);
   }
 
-  private async text(query: string, tab: Tab, live: () => boolean, onChange: () => void): Promise<void> {
+  private async text(query: string, tab: Tab, live: () => boolean, onChange: (settled: boolean) => void): Promise<void> {
     const limit = this.limitFor("text", tab);
     const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     this.textRequestId = requestId;
     const rows: TextRow[] = [];
     const seen = new Set<string>();
+    /** The sidecar cut the matches short: there are more than it sent. */
+    let truncated = false;
     const publish = () => {
       // Files complete out of order, so sort: the same query then always reads
       // the same, row for row.
@@ -257,13 +275,14 @@ export class Query {
       this.put(
         "text",
         shown.map<Row>((row) => ({ kind: "text", section: "text", row })),
-        rows.length > shown.length,
+        truncated || rows.length > shown.length,
       );
-      onChange();
+      onChange(false);
     };
     const offChunk = this.server.onTextChunk((chunk) => {
       if (!live() || chunk.requestId !== requestId) return;
       for (const row of chunk.items) {
+        if (this.hidden(row.relPath)) continue;
         const key = `${row.path}:${row.line}:${row.textOffset}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -274,13 +293,15 @@ export class Query {
     const done = new Promise<void>((resolve) => {
       const offDone = this.server.onTextSearchDone((finished) => {
         if (finished.requestId !== requestId) return;
+        truncated = finished.summary.hasMore;
         offDone();
         resolve();
       });
     });
     try {
-      await this.server.textSearch(requestId, query);
-      await done;
+      await this.server.textSearch(requestId, query, Math.max(limit, TEXT_FETCH));
+      // A sidecar that goes away mid-search never answers: settle on its exit instead.
+      await Promise.race([done, this.server.exited]);
       if (live()) publish();
     } catch {
       if (live()) this.put("text", [], false);
@@ -320,6 +341,19 @@ export class Query {
   get hasMoreRows(): boolean {
     for (const more of this.hasMore.values()) if (more) return true;
     return false;
+  }
+}
+
+/** The path a row points at, empty for the rows that point at a command. */
+function relPathOf(row: Row): string {
+  switch (row.kind) {
+    case "symbol":
+    case "file":
+    case "dir":
+    case "text":
+      return row.row.relPath;
+    default:
+      return "";
   }
 }
 

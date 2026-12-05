@@ -2,7 +2,7 @@
 //! updates queued by the watcher.
 
 use crate::data::{FileEntry, FileRecord, IndexData, StoredSymbol, safe_rel};
-use crate::filter::{Found, PathFilter, mtime_of};
+use crate::filter::{Found, PathFilter, Walked, mtime_of};
 use crate::store::Store;
 use globset::GlobSet;
 use ide_core::{IdeEvent, SharedSink, TaskId};
@@ -251,12 +251,12 @@ impl Shared {
             } else if let Err(reason) = fast {
                 let snapshot_guard = SystemTime::now();
                 let walk_started = Instant::now();
-                let found = self.walk_roots(None);
+                let walked = self.walk_roots(None);
                 let walk_elapsed = walk_started.elapsed();
                 let hydration_started = Instant::now();
-                self.load_persisted(&found);
+                self.load_persisted(&walked.files);
                 let hydration_elapsed = hydration_started.elapsed();
-                self.full_scan(Some(found), snapshot_guard);
+                self.full_scan(Some(walked), snapshot_guard);
                 if !self.is_cancelled() {
                     tracing::info!(
                         mode = "fallback",
@@ -439,7 +439,7 @@ impl Shared {
         let dirs: Vec<(Box<str>, PathBuf, u32)> = (0..snapshot.dirs_len())
             .filter_map(|i| {
                 let rel = snapshot.dir(i);
-                (!rel.is_empty() && snapshot.dir_count(i) > 0).then(|| {
+                (!rel.is_empty()).then(|| {
                     let key = format!("{rel}/");
                     (key.into_boxed_str(), root.join(rel), snapshot.dir_count(i))
                 })
@@ -580,20 +580,35 @@ impl Shared {
         self.emit_state();
     }
 
-    fn walk_roots(&self, dirs: Option<&[PathBuf]>) -> Vec<Found> {
+    fn walk_roots(&self, dirs: Option<&[PathBuf]>) -> Walked {
         let filter = self.filter();
         let roots: Vec<&Path> = match dirs {
             Some(dirs) => dirs.iter().map(PathBuf::as_path).collect(),
             None => filter.roots().collect(),
         };
-        let mut found = Vec::new();
+        let mut walked = Walked::default();
         for root in roots {
-            found.extend(filter.walk(root, &self.cancelled));
+            let found = filter.walk(root, &self.cancelled);
+            walked.files.extend(found.files);
+            walked.dirs.extend(found.dirs);
         }
-        found
+        walked
     }
 
-    fn full_scan(&self, found: Option<Vec<Found>>, guard: SystemTime) {
+    /// Brings the folder rows below `scope` in line with the folders a walk saw.
+    fn sync_dirs(&self, filter: &PathFilter, walked: &Walked, scope: &[PathBuf]) {
+        let mut seen: HashSet<Box<str>> = HashSet::with_capacity(walked.dirs.len());
+        let mut d = self.data.write();
+        for path in &walked.dirs {
+            let Some(rel) = filter.rel(path) else { continue };
+            let key: Box<str> = format!("{rel}/").into_boxed_str();
+            d.add_dir(&key, path);
+            seen.insert(key);
+        }
+        d.prune_dirs(&seen, scope);
+    }
+
+    fn full_scan(&self, found: Option<Walked>, guard: SystemTime) {
         self.scan(None, &[], found, guard);
         // Parsing every file churns through far more memory than the index keeps.
         ide_core::memory::release_free_pages();
@@ -626,7 +641,7 @@ impl Shared {
         &self,
         dirs: Option<&[PathBuf]>,
         shallow: &[PathBuf],
-        prewalked: Option<Vec<Found>>,
+        prewalked: Option<Walked>,
         guard: SystemTime,
     ) -> Option<ScanCounts> {
         let started = Instant::now();
@@ -635,8 +650,20 @@ impl Shared {
         let filter = self.filter();
         let walk_started = Instant::now();
         let was_prewalked = prewalked.is_some();
-        let found = prewalked.unwrap_or_else(|| self.walk_roots(dirs));
+        let walked = prewalked.unwrap_or_else(|| self.walk_roots(dirs));
+        let found = &walked.files;
         let walk = walk_started.elapsed();
+        if self.is_cancelled() {
+            self.end_scan(task);
+            return None;
+        }
+        // Folders are rows of their own: a folder is searchable even when every
+        // file below it is ignored or gone.
+        let scope: Vec<PathBuf> = match dirs {
+            Some(dirs) => dirs.to_vec(),
+            None => filter.roots().map(Path::to_owned).collect(),
+        };
+        self.sync_dirs(&filter, &walked, &scope);
         if self.is_cancelled() {
             self.end_scan(task);
             return None;
@@ -967,20 +994,26 @@ impl Shared {
                 }
             }
         }
-        let mut found = Vec::new();
+        let mut walked = Walked::default();
         let mut trees = Vec::new();
         let mut shallow = Vec::new();
         for dir in dirs {
             let Some(indexed) = known.get(dir.as_path()) else {
-                found.extend(filter.walk(dir, &self.cancelled));
+                let found = filter.walk(dir, &self.cancelled);
+                walked.files.extend(found.files);
+                walked.dirs.extend(found.dirs);
                 trees.push(dir.clone());
                 continue;
             };
-            found.extend(filter.list_dir(dir));
+            let listed = filter.list_dir(dir);
+            walked.files.extend(listed.files);
+            walked.dirs.extend(listed.dirs);
             shallow.push(dir.clone());
             for sub in filter.child_dirs(dir) {
                 if !indexed.contains(&sub) {
-                    found.extend(filter.walk(&sub, &self.cancelled));
+                    let found = filter.walk(&sub, &self.cancelled);
+                    walked.files.extend(found.files);
+                    walked.dirs.extend(found.dirs);
                     trees.push(sub);
                 }
             }
@@ -990,8 +1023,8 @@ impl Shared {
         }
         // Reported folders may nest; parse each file once.
         let mut unique = HashSet::new();
-        found.retain(|f| unique.insert(f.path.clone()));
-        self.scan(Some(&trees), &shallow, Some(found), SystemTime::now());
+        walked.files.retain(|f| unique.insert(f.path.clone()));
+        self.scan(Some(&trees), &shallow, Some(walked), SystemTime::now());
     }
 
     fn save_snapshot_now(&self) {
@@ -1160,9 +1193,11 @@ impl Shared {
             self.persist(&[], &deletes, false);
         }
 
-        let mut files: Vec<Found> = Vec::new();
+        let mut walked = Walked::default();
         let mut seen = HashSet::new();
         let mut by_dir: HashMap<PathBuf, HashSet<PathBuf>> = HashMap::new();
+        // Folders walked whole: their folder rows are brought in line with the walk.
+        let mut scanned: Vec<PathBuf> = Vec::new();
         for path in changed {
             // A watcher path may have a symlink ancestor even when its spelling
             // is inside the root. Resolve it on the worker before reading it.
@@ -1175,7 +1210,10 @@ impl Shared {
                 continue;
             }
             if meta.is_dir() {
-                files.extend(filter.walk(&path, &self.cancelled));
+                let found = filter.walk(&path, &self.cancelled);
+                walked.files.extend(found.files);
+                walked.dirs.extend(found.dirs);
+                scanned.push(path);
             } else if meta.is_file()
                 && let Some(dir) = path.parent()
             {
@@ -1184,11 +1222,14 @@ impl Shared {
         }
         // Listing the folder applies every ignore file (nested, global) to tell ignored files apart.
         for (dir, wanted) in by_dir {
-            files.extend(filter.list_dir(&dir).into_iter().filter(|f| wanted.contains(&f.path)));
+            let listed = filter.list_dir(&dir);
+            walked.files.extend(listed.files.into_iter().filter(|f| wanted.contains(&f.path)));
+            walked.dirs.extend(listed.dirs);
         }
+        self.sync_dirs(&filter, &walked, &scanned);
         let files: Vec<(Found, Option<ContentHash>)> = {
             let d = self.data.read();
-            files.into_iter().filter_map(|f| prev_hash_if_stale(&d, &f).map(|h| (f, h))).collect()
+            walked.files.into_iter().filter_map(|f| prev_hash_if_stale(&d, &f).map(|h| (f, h))).collect()
         };
         if !files.is_empty() {
             touched = true;
@@ -1646,7 +1687,7 @@ mod metric_tests {
         let mut index = shared(&root);
         index.store = Some(Store::open(&cache, &root, "metrics-test").unwrap());
         let found = index.walk_roots(None);
-        index.load_persisted(&found);
+        index.load_persisted(&found.files);
         let counts = index.scan(None, &[], Some(found), SystemTime::now()).unwrap();
         assert_eq!((counts.discovered, counts.metadata_reused, counts.scheduled), (1, 1, 0));
         assert_eq!(counts.outcomes, ExtractionCounts::default());

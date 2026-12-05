@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { loadFilters, readConfig, resetFilters, saveFilters, type Filters } from "./filters";
-import { Popup, cycleTab } from "./popup";
+import { Popup, cycleTab, refreshActive } from "./popup";
 import { Server } from "./server";
 import { setIconRoot } from "./ui";
 import type { Tab } from "./types";
@@ -18,6 +18,9 @@ let filters: Filters;
 let uiStarted = false;
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
+  // Tab must belong to the editor until a popup is on screen; a key left set by
+  // an earlier session would otherwise keep it.
+  void vscode.commands.executeCommand("setContext", "ideaSearchEverywhereActive", false);
   setIconRoot(vscode.Uri.joinPath(context.extensionUri, "icons").fsPath);
   filters = loadFilters(context);
 
@@ -30,13 +33,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(status);
 
   server = new Server(context.extensionPath, output);
-  server.onIndexState((state) => renderStatus(state.indexing, state.files));
+  let indexing = false;
+  server.onIndexState((state) => {
+    // A finished rescan answers with rows the open popup has not seen yet.
+    if (indexing && !state.indexing) refreshActive();
+    indexing = state.indexing;
+    renderStatus(state.indexing, state.files);
+  });
   context.subscriptions.push({ dispose: () => server?.dispose() });
   await startServer(output);
 
+  // The funnel filters rows in the host, so it never touches the index scope.
   const onFilterChange = () => {
     void saveFilters(context, filters);
-    pushConfig();
   };
 
   const open = (tab: Tab) => () => {
@@ -58,7 +67,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand("ideaSearchEverywhere.resetFilters", async () => {
       Object.assign(filters, resetFilters());
       await saveFilters(context, filters);
-      pushConfig();
+      refreshActive();
     }),
     vscode.commands.registerCommand("ideaSearchEverywhere.rebuildIndex", () => {
       void server?.rebuildIndex();
@@ -90,7 +99,7 @@ function showInternalCommands(): boolean {
 }
 
 function pushConfig(): void {
-  void server?.setConfig(readConfig(filters)).catch(() => undefined);
+  void server?.setConfig(readConfig()).catch(() => undefined);
 }
 
 async function startServer(output: vscode.OutputChannel): Promise<void> {
@@ -99,7 +108,7 @@ async function startServer(output: vscode.OutputChannel): Promise<void> {
   server.stop();
   server.start();
   try {
-    await server.initialize({ roots: folders.map((folder) => folder.uri.fsPath), ...readConfig(filters) });
+    await server.initialize({ roots: folders.map((folder) => folder.uri.fsPath), ...readConfig() });
   } catch (error) {
     output.appendLine(`initialize failed: ${String(error)}`);
     return;
