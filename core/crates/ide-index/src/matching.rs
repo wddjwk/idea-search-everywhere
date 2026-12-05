@@ -309,6 +309,19 @@ pub(crate) fn find_files(
     roots: &[PathBuf],
     limit: usize,
 ) -> Vec<FileMatch> {
+    find_files_with(data, recents, query, roots, limit, true)
+}
+
+/// [`find_files`] with the ignored files (`.gitignore` / `.ignore`) left out
+/// unless `include_ignored` asks for them.
+pub(crate) fn find_files_with(
+    data: &IndexData,
+    recents: &Recents,
+    query: &str,
+    roots: &[PathBuf],
+    limit: usize,
+    include_ignored: bool,
+) -> Vec<FileMatch> {
     if limit == 0 {
         return Vec::new();
     }
@@ -318,6 +331,7 @@ pub(crate) fn find_files(
             .paths
             .iter()
             .filter_map(|p| data.get(p))
+            .filter(|e| include_ignored || !e.ignored)
             .take(limit)
             .enumerate()
             .map(|(i, e)| FileMatch {
@@ -335,6 +349,9 @@ pub(crate) fn find_files(
     let tiebreak = |a: &Cand, b: &Cand| a.len.cmp(&b.len).then_with(|| data.hot.rel(a.slot).cmp(data.hot.rel(b.slot)));
     let pool = limit * 4 + 64;
     let mut cands = scan(data, pool, &tiebreak, |slot, row, m, acc| {
+        if !include_ignored && row.ignored {
+            return;
+        }
         let mut buf = Vec::new();
         if let Some(score) = base_file_score(m, &fq, row, data.hot.text(), &mut buf) {
             acc.push(Cand { slot, sym: u32::MAX, score, len: row.rel.len });
@@ -344,7 +361,8 @@ pub(crate) fn find_files(
     with_matcher(|m| {
         let mut buf = Vec::new();
         for p in recents.paths {
-            if data.get(p).is_none() {
+            let Some(entry) = data.get(p) else { continue };
+            if !include_ignored && entry.ignored {
                 continue;
             }
             let Some(slot) = data.slot(p) else { continue };
@@ -602,7 +620,20 @@ pub(crate) fn find_symbols(
     filter: SymbolFilter,
     limit: usize,
 ) -> Vec<SymbolMatch> {
-    find_symbols_until(data, recents, query, filter, limit, &|_| true, &|| false).unwrap_or_default()
+    find_symbols_with(data, recents, query, filter, limit, true)
+}
+
+/// [`find_symbols`] with the symbols of ignored files left out unless
+/// `include_ignored` asks for them.
+pub(crate) fn find_symbols_with(
+    data: &IndexData,
+    recents: &Recents,
+    query: &str,
+    filter: SymbolFilter,
+    limit: usize,
+    include_ignored: bool,
+) -> Vec<SymbolMatch> {
+    find_symbols_until(data, recents, query, filter, limit, include_ignored, &|_| true, &|| false).unwrap_or_default()
 }
 
 pub(crate) fn find_symbols_until(
@@ -611,6 +642,7 @@ pub(crate) fn find_symbols_until(
     query: &str,
     filter: SymbolFilter,
     limit: usize,
+    include_ignored: bool,
     include: &(impl Fn(&Path) -> bool + Sync),
     stopped: &(impl Fn() -> bool + Sync),
 ) -> Option<Vec<SymbolMatch>> {
@@ -625,6 +657,9 @@ pub(crate) fn find_symbols_until(
     let tiebreak = |a: &Cand, b: &Cand| a.len.cmp(&b.len).then_with(|| data.hot.rel(a.slot).cmp(data.hot.rel(b.slot)));
     let pool = limit * 4 + 64;
     let cands = scan_until(data, pool, &tiebreak, stopped, |slot, row, m, acc| {
+        if !include_ignored && row.ignored {
+            return;
+        }
         // Whole-file pre-filter: when the union of the file's symbol masks
         // already misses a query character, no symbol can match.
         if row.sym_len == 0 || name.mask & row.sym_mask != name.mask {

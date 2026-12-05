@@ -34,6 +34,9 @@ pub struct SearchParams {
     pub query: String,
     #[serde(default)]
     pub limit: usize,
+    /// Whether files matched by `.gitignore` / `.ignore` may answer.
+    #[serde(default)]
+    pub include_ignored: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -43,6 +46,9 @@ pub struct SymbolSearchParams {
     pub family: String,
     #[serde(default)]
     pub limit: usize,
+    /// Whether symbols of files matched by `.gitignore` / `.ignore` may answer.
+    #[serde(default)]
+    pub include_ignored: bool,
 }
 
 #[derive(Debug, Deserialize)]

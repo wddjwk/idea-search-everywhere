@@ -9,11 +9,20 @@ export interface Filters {
   hideMarkdown: boolean;
   hideYaml: boolean;
   hideJson: boolean;
+  /** Leave the files and symbols `.gitignore` / `.ignore` exclude out of the results. */
+  hideIgnored: boolean;
   /** Sections left out of the results. */
   hiddenSections: Section[];
 }
 
-const EMPTY: Filters = { disabledGlobs: [], hideMarkdown: false, hideYaml: false, hideJson: false, hiddenSections: [] };
+const EMPTY: Filters = {
+  disabledGlobs: [],
+  hideMarkdown: false,
+  hideYaml: false,
+  hideJson: false,
+  hideIgnored: true,
+  hiddenSections: [],
+};
 
 /**
  * Versioned: an earlier build stored the section flags the wrong way round, so
@@ -29,6 +38,7 @@ export function loadFilters(context: vscode.ExtensionContext): Filters {
     hideMarkdown: stored?.hideMarkdown === true,
     hideYaml: stored?.hideYaml === true,
     hideJson: stored?.hideJson === true,
+    hideIgnored: stored?.hideIgnored !== false,
     hiddenSections: MIXED.filter((section) => sections.includes(section)),
   };
 }
@@ -195,6 +205,7 @@ export async function showFunnel(
     }
   }
   items.push({ label: "不显示的内容", kind: vscode.QuickPickItemKind.Separator });
+  items.push(item("hideIgnored", "忽略 gitignore 文件", "文件与符号页", filters.hideIgnored));
   for (const key of FORMAT_KEYS) {
     items.push(item(key, FORMAT_LABEL[key], "文件与文本页", filters[key]));
   }
@@ -219,6 +230,7 @@ export async function showFunnel(
     hideMarkdown: on.has("hideMarkdown"),
     hideYaml: on.has("hideYaml"),
     hideJson: on.has("hideJson"),
+    hideIgnored: on.has("hideIgnored"),
     // A checked section is a hidden one.
     hiddenSections: MIXED.filter((section) => on.has(`section:${section}`)),
   };

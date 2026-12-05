@@ -170,7 +170,10 @@ impl Server {
     fn search_files(&self, params: Value) -> Result<Value, String> {
         let params: SearchParams = parse(params)?;
         let Some(open) = self.open.read().clone() else { return Ok(empty_rows()) };
-        Ok(file_rows(open.index.find_files(&params.query, params.limit + 1), params.limit))
+        Ok(file_rows(
+            open.index.find_files_with(&params.query, params.limit + 1, params.include_ignored),
+            params.limit,
+        ))
     }
 
     fn search_dirs(&self, params: Value) -> Result<Value, String> {
@@ -183,7 +186,7 @@ impl Server {
         let params: SearchParams = parse(params)?;
         let Some(open) = self.open.read().clone() else { return Ok(empty_rows()) };
         // An empty query answers with the recent files, already filtered by the index.
-        Ok(file_rows(open.index.find_files("", params.limit), params.limit))
+        Ok(file_rows(open.index.find_files_with("", params.limit, params.include_ignored), params.limit))
     }
 
     fn search_symbols(&self, params: Value) -> Result<Value, String> {
@@ -195,7 +198,7 @@ impl Server {
             "symbols" => SymbolFilter::Others,
             _ => SymbolFilter::All,
         };
-        let found = open.index.find_symbols(&params.query, filter, params.limit + 1);
+        let found = open.index.find_symbols_with(&params.query, filter, params.limit + 1, params.include_ignored);
         let has_more = found.len() > params.limit;
         let items = found
             .into_iter()

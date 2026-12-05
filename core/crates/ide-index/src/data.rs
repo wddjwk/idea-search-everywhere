@@ -195,6 +195,9 @@ pub(crate) struct FileRow {
     pub dir_mask: u64,
     /// `rel` is pure ASCII, so nucleo can match it without a UTF-32 conversion.
     pub ascii: bool,
+    /// Matched by an ignore file: listed by name only, and left out of the searches
+    /// that do not ask for ignored files.
+    pub ignored: bool,
     /// The slot holds a file; free slots keep a row so scans line up with `IndexData::files`.
     pub live: bool,
 }
@@ -278,6 +281,7 @@ impl HotFiles {
         row.sym_start = e.sym_start;
         row.sym_len = e.sym_len;
         row.sym_mask = sym_mask;
+        row.ignored = e.ignored;
         row.live = true;
     }
 
@@ -650,6 +654,7 @@ impl IndexData {
                     name_mask: entry.name_mask,
                     dir_mask: char_mask(entry.dir()),
                     ascii: entry.rel.is_ascii(),
+                    ignored: entry.ignored,
                     live: true,
                 },
             );
@@ -754,6 +759,7 @@ impl IndexData {
                 name_mask,
                 dir_mask: char_mask(&entry.rel[..name_start as usize]),
                 ascii: entry.rel.is_ascii(),
+                ignored: entry.ignored,
                 live: true,
             },
         );

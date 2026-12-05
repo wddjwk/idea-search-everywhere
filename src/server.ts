@@ -155,20 +155,20 @@ export class Server {
     return this.request("rebuildIndex");
   }
 
-  searchFiles(query: string, limit: number): Promise<SearchFilesResult> {
-    return this.request("searchFiles", { query, limit });
+  searchFiles(query: string, limit: number, includeIgnored: boolean): Promise<SearchFilesResult> {
+    return this.request("searchFiles", { query, limit, includeIgnored });
   }
 
   searchDirs(query: string, limit: number): Promise<SearchFilesResult> {
     return this.request("searchDirs", { query, limit });
   }
 
-  recentFiles(limit: number): Promise<{ items: FileRow[] }> {
-    return this.request("recentFiles", { limit });
+  recentFiles(limit: number, includeIgnored: boolean): Promise<{ items: FileRow[] }> {
+    return this.request("recentFiles", { limit, includeIgnored });
   }
 
-  searchSymbols(query: string, family: Family, limit: number): Promise<SearchSymbolsResult> {
-    return this.request("searchSymbols", { query, family, limit });
+  searchSymbols(query: string, family: Family, limit: number, includeIgnored: boolean): Promise<SearchSymbolsResult> {
+    return this.request("searchSymbols", { query, family, limit, includeIgnored });
   }
 
   textSearch(requestId: string, query: string, limit: number): Promise<TextSearchResult> {

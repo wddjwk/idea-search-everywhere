@@ -318,9 +318,15 @@ impl ProjectIndex {
     /// Fuzzy file search. IDEA-like ranking: file-name matches beat directory
     /// matches; `/` in the query matches path segments; recently opened files boost.
     pub fn find_files(&self, query: &str, limit: usize) -> Vec<FileMatch> {
+        self.find_files_with(query, limit, true)
+    }
+
+    /// [`Self::find_files`] leaving out what `.gitignore` / `.ignore` exclude,
+    /// unless `include_ignored` asks for them.
+    pub fn find_files_with(&self, query: &str, limit: usize, include_ignored: bool) -> Vec<FileMatch> {
         let recent = self.shared.recent.lock().clone();
         let d = self.shared.data.read();
-        matching::find_files(&d, &matching::Recents::new(&recent), query, &self.roots(), limit)
+        matching::find_files_with(&d, &matching::Recents::new(&recent), query, &self.roots(), limit, include_ignored)
     }
 
     /// All indexed files with this exact basename, for resolving printed source locations.
@@ -383,9 +389,21 @@ impl ProjectIndex {
 
     /// Fuzzy symbol search; CamelHump aware (`OCo` → `OrderController`).
     pub fn find_symbols(&self, query: &str, filter: SymbolFilter, limit: usize) -> Vec<SymbolMatch> {
+        self.find_symbols_with(query, filter, limit, true)
+    }
+
+    /// [`Self::find_symbols`] leaving out the symbols of ignored files, unless
+    /// `include_ignored` asks for them.
+    pub fn find_symbols_with(
+        &self,
+        query: &str,
+        filter: SymbolFilter,
+        limit: usize,
+        include_ignored: bool,
+    ) -> Vec<SymbolMatch> {
         let recent = self.shared.recent.lock().clone();
         let d = self.shared.data.read();
-        matching::find_symbols(&d, &matching::Recents::new(&recent), query, filter, limit)
+        matching::find_symbols_with(&d, &matching::Recents::new(&recent), query, filter, limit, include_ignored)
     }
 
     /// Scoped symbol search with cooperative interruption, including lock waits.
@@ -395,6 +413,20 @@ impl ProjectIndex {
         query: &str,
         filter: SymbolFilter,
         limit: usize,
+        include: &(impl Fn(&Path) -> bool + Sync),
+        stopped: &(impl Fn() -> bool + Sync),
+    ) -> Option<Vec<SymbolMatch>> {
+        self.find_symbols_until_with(query, filter, limit, true, include, stopped)
+    }
+
+    /// [`Self::find_symbols_until`] with the ignored files left out unless
+    /// `include_ignored` asks for them.
+    pub fn find_symbols_until_with(
+        &self,
+        query: &str,
+        filter: SymbolFilter,
+        limit: usize,
+        include_ignored: bool,
         include: &(impl Fn(&Path) -> bool + Sync),
         stopped: &(impl Fn() -> bool + Sync),
     ) -> Option<Vec<SymbolMatch>> {
@@ -414,7 +446,16 @@ impl ProjectIndex {
                 break data;
             }
         };
-        matching::find_symbols_until(&data, &matching::Recents::new(&recent), query, filter, limit, include, stopped)
+        matching::find_symbols_until(
+            &data,
+            &matching::Recents::new(&recent),
+            query,
+            filter,
+            limit,
+            include_ignored,
+            include,
+            stopped,
+        )
     }
 
     /// Symbols named exactly `name` (of `kind`, if given): `.card` selectors for `class="card"`.

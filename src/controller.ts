@@ -107,6 +107,11 @@ export class Query {
     void this.server.cancelTextSearch(id).catch(() => undefined);
   }
 
+  /** The searches answer with the ignored files only when the funnel asks for them. */
+  private get includeIgnored(): boolean {
+    return !this.filters.hideIgnored;
+  }
+
   /** Whether the funnel hides a row of this path; the index scope never changes with it. */
   private hidden(relPath: string): boolean {
     return hiddenFormat(relPath, this.filters) || hiddenGlob(relPath, this.filters, this.globs);
@@ -153,7 +158,7 @@ export class Query {
     if (!trimmed) {
       if ((tab === "all" || tab === "files") && !this.filters.hiddenSections.includes("files")) {
         try {
-          const { items } = await this.server.recentFiles(RECENT_LIMIT);
+          const { items } = await this.server.recentFiles(RECENT_LIMIT, this.includeIgnored);
           if (!live()) return;
           this.put(
             "files",
@@ -206,7 +211,7 @@ export class Query {
     // sections of their own, so over-fetch and drop them.
     const allTab = tab === "all" && family === "symbols";
     try {
-      const { items, hasMore } = await this.server.searchSymbols(query, family, allTab ? limit * 2 : limit);
+      const { items, hasMore } = await this.server.searchSymbols(query, family, allTab ? limit * 2 : limit, this.includeIgnored);
       if (!live()) return;
       const kept = items.filter((item) => !allTab || inAllSymbolsSection(item.kind));
       const rows = kept.slice(0, limit).map<Row>((row: SymbolRow) => ({ kind: "symbol", section: family, row }));
@@ -220,7 +225,10 @@ export class Query {
   private async files(query: string, tab: Tab, live: () => boolean, onChange: (settled: boolean) => void): Promise<void> {
     const limit = this.limitFor("files", tab);
     try {
-      const [files, dirs] = await Promise.all([this.server.searchFiles(query, limit), this.server.searchDirs(query, limit)]);
+      const [files, dirs] = await Promise.all([
+        this.server.searchFiles(query, limit, this.includeIgnored),
+        this.server.searchDirs(query, limit),
+      ]);
       if (!live()) return;
       // Folders rank with the files; on equal scores the file comes first.
       const merged = [

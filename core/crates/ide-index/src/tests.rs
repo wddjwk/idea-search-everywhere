@@ -505,6 +505,23 @@ fn ignored_folders_are_listed_by_name_only() {
 }
 
 #[test]
+fn ignored_files_answer_only_the_searches_that_ask_for_them() {
+    let fx = Fixture::new(&[
+        (".gitignore", "dist/
+"),
+        ("src/app.ts", "export function app() {}
+"),
+        ("dist/bundle.js", "function bundled() {}
+"),
+    ]);
+    let idx = fx.open();
+    assert_eq!(files(&idx, "bundle"), ["dist/bundle.js"], "the index still knows it by name");
+    assert!(idx.find_files_with("bundle", 10, false).is_empty(), "a search that hides ignored files leaves it out");
+    assert!(idx.find_symbols_with("bundled", SymbolFilter::All, 10, false).is_empty());
+    assert_eq!(symbols(&idx, "app", SymbolFilter::All), ["app"]);
+}
+
+#[test]
 fn explicit_content_roots_list_their_own_ignored_folders_by_name() {
     let fx = Fixture::new(&[("src/app.ts", "export class App {}\n")]);
     let shared = fx._dir.path().join("shared");
