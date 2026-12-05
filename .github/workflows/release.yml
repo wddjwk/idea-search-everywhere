@@ -79,12 +79,14 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           pattern: sidecar-*
-          path: sidecars
+          # Outside the checkout: anything under the repository would be packed
+          # into the VSIX as well.
+          path: ${{ runner.temp }}/sidecars
 
       - name: Package the VSIX
         env:
-          ISE_SERVER_BIN: sidecars/sidecar-win32-x64/ise-server.exe
-          ISE_LINUX_BIN: sidecars/sidecar-linux-x64/ise-server
+          ISE_SERVER_BIN: ${{ runner.temp }}/sidecars/sidecar-win32-x64/ise-server.exe
+          ISE_LINUX_BIN: ${{ runner.temp }}/sidecars/sidecar-linux-x64/ise-server
         run: node scripts/package.mjs
 
       - uses: actions/upload-artifact@v4
