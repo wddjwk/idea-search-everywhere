@@ -1,3 +1,5 @@
+import { readdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import * as vscode from "vscode";
 import { loadFilters, readConfig, resetFilters, saveFilters, type Filters } from "./filters";
 import { Popup, cycleTab, refreshActive } from "./popup";
@@ -22,6 +24,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // an earlier session would otherwise keep it.
   void vscode.commands.executeCommand("setContext", "ideaSearchEverywhereActive", false);
   setIconRoot(vscode.Uri.joinPath(context.extensionUri, "icons").fsPath);
+  pruneOtherPlatforms(context.extensionPath);
   filters = loadFilters(context);
 
   const output = vscode.window.createOutputChannel("IDEA Search Everywhere");
@@ -87,6 +90,23 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
 
   watch(context);
+}
+
+/**
+ * The package carries one sidecar per platform so that it installs anywhere;
+ * the ones this machine can never run are deleted on the first activation.
+ */
+function pruneOtherPlatforms(extensionPath: string): void {
+  const bin = join(extensionPath, "bin");
+  const keep = Server.platformDir();
+  try {
+    for (const entry of readdirSync(bin, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === keep) continue;
+      rmSync(join(bin, entry.name), { recursive: true, force: true });
+    }
+  } catch {
+    // A read-only extension folder is fine: the right binary is picked anyway.
+  }
 }
 
 export function deactivate(): void {

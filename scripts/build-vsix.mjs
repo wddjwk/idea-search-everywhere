@@ -1,4 +1,4 @@
-// One command for the VSIX of the version in package.json.
+// One command for the universal VSIX of the version in package.json.
 //
 //   npm run vsix
 //
@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const target = `${process.platform === "win32" ? "win32" : process.platform}-${process.arch}`;
-const artifact = `idea-search-everywhere-${pkg.version}-${target}.vsix`;
+const artifact = "idea-search-everywhere.vsix";
 const desktop = process.platform === "win32" ? join(homedir(), "Desktop") : undefined;
 
 /** What cargo needs to link on Windows, taken from a setup batch that is not on PATH. */
@@ -45,7 +45,7 @@ function buildEnv() {
 function staleArtifacts(dir) {
   if (!dir || !existsSync(dir)) return [];
   return readdirSync(dir)
-    .filter((name) => /^idea-search-everywhere-.*\.vsix$/.test(name) && name !== artifact)
+    .filter((name) => /^idea-search-everywhere.*\.vsix$/.test(name) && name !== artifact)
     .map((name) => join(dir, name));
 }
 
@@ -55,7 +55,9 @@ execFileSync("cargo", ["build", "--release", "-p", "ise-server"], {
   stdio: "inherit",
   env: buildEnv(),
 });
-execFileSync(process.execPath, [join(root, "scripts/package.mjs"), target], { cwd: root, stdio: "inherit" });
+// The package carries every platform binary this machine has; the extension
+// picks its own and deletes the rest when it first runs.
+execFileSync(process.execPath, [join(root, "scripts/package.mjs"), "--allow-missing"], { cwd: root, stdio: "inherit" });
 
 const built = join(root, artifact);
 if (!existsSync(built)) {

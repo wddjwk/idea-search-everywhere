@@ -41,13 +41,18 @@ export class Server {
     return this.exit;
   }
 
+  /** The directory under `bin/` this platform's sidecar is packaged in. */
+  static platformDir(): string {
+    const platform = process.platform === "win32" ? "win32" : process.platform === "linux" ? "linux" : "darwin";
+    return `${platform}-${process.arch}`;
+  }
+
   /** Where the packaged binary lives; `ISE_SERVER_BIN` overrides it for development. */
   static binaryPath(extensionPath: string): string {
     const override = process.env.ISE_SERVER_BIN;
     if (override) return override;
-    const platform = process.platform === "win32" ? "win32" : process.platform === "linux" ? "linux" : "darwin";
-    const name = platform === "win32" ? "ise-server.exe" : "ise-server";
-    const packaged = join(extensionPath, "bin", `${platform}-${process.arch}`, name);
+    const name = process.platform === "win32" ? "ise-server.exe" : "ise-server";
+    const packaged = join(extensionPath, "bin", Server.platformDir(), name);
     if (existsSync(packaged)) return packaged;
     // Running from the sources: fall back to the debug build.
     const local = join(extensionPath, "core", "target", "debug", name);
