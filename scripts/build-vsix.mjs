@@ -27,7 +27,12 @@ function buildEnv() {
     console.warn("no MSVC setup batch found; set ISE_MSVC_SETUP if cargo cannot link");
     return process.env;
   }
-  const dump = execFileSync("cmd", ["/c", `call "${setup}" && set`], { encoding: "utf8" });
+  // `windowsVerbatimArguments` hands cmd the line as written; Node's own quoting
+  // would turn the inner quotes into `\"`, which cmd does not understand.
+  const dump = execFileSync("cmd.exe", ["/d", "/s", "/c", `call "${setup}" && set`], {
+    encoding: "utf8",
+    windowsVerbatimArguments: true,
+  });
   const env = { ...process.env };
   for (const line of dump.split(/\r?\n/)) {
     const at = line.indexOf("=");
