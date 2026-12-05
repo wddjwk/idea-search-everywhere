@@ -1,0 +1,172 @@
+{
+  "name": "idea-search-everywhere",
+  "displayName": "IDEA Search Everywhere",
+  "description": "IntelliJ IDEA's Search Everywhere as a native VS Code quick pick: types, functions, symbols, text, files and actions.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "license": "Apache-2.0",
+  "engines": {
+    "vscode": "^1.146.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "search",
+    "everywhere",
+    "intellij",
+    "idea",
+    "goto"
+  ],
+  "main": "./dist/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "ideaSearchEverywhere.open",
+        "title": "Search Everywhere",
+        "category": "IDEA Search"
+      },
+      {
+        "command": "ideaSearchEverywhere.openTab.all",
+        "title": "Search Everywhere: All",
+        "category": "IDEA Search"
+      },
+      {
+        "command": "ideaSearchEverywhere.openTab.types",
+        "title": "Search Everywhere: Types",
+        "category": "IDEA Search"
+      },
+      {
+        "command": "ideaSearchEverywhere.openTab.functions",
+        "title": "Search Everywhere: Functions",
+        "category": "IDEA Search"
+      },
+      {
+        "command": "ideaSearchEverywhere.openTab.text",
+        "title": "Search Everywhere: Text",
+        "category": "IDEA Search"
+      },
+      {
+        "command": "ideaSearchEverywhere.openTab.symbols",
+        "title": "Search Everywhere: Symbols",
+        "category": "IDEA Search"
+      },
+      {
+        "command": "ideaSearchEverywhere.openTab.files",
+        "title": "Search Everywhere: Files",
+        "category": "IDEA Search"
+      },
+      {
+        "command": "ideaSearchEverywhere.openTab.actions",
+        "title": "Search Everywhere: Actions",
+        "category": "IDEA Search"
+      },
+      {
+        "command": "ideaSearchEverywhere.nextTab",
+        "title": "Next Tab",
+        "category": "IDEA Search"
+      },
+      {
+        "command": "ideaSearchEverywhere.previousTab",
+        "title": "Previous Tab",
+        "category": "IDEA Search"
+      },
+      {
+        "command": "ideaSearchEverywhere.resetFilters",
+        "title": "Reset Filters",
+        "category": "IDEA Search"
+      },
+      {
+        "command": "ideaSearchEverywhere.rebuildIndex",
+        "title": "Rebuild Index",
+        "category": "IDEA Search"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "ideaSearchEverywhere.open",
+        "key": "shift shift"
+      },
+      {
+        "command": "ideaSearchEverywhere.openTab.types",
+        "key": "ctrl+shift+n"
+      },
+      {
+        "command": "ideaSearchEverywhere.openTab.text",
+        "key": "ctrl+shift+alt+f"
+      },
+      {
+        "command": "ideaSearchEverywhere.openTab.files",
+        "key": "ctrl+alt+shift+p"
+      },
+      {
+        "command": "ideaSearchEverywhere.openTab.actions",
+        "key": "ctrl+shift+alt+a"
+      },
+      {
+        "command": "ideaSearchEverywhere.nextTab",
+        "key": "tab",
+        "when": "ideaSearchEverywhereActive"
+      },
+      {
+        "command": "ideaSearchEverywhere.previousTab",
+        "key": "shift+tab",
+        "when": "ideaSearchEverywhereActive"
+      }
+    ],
+    "configuration": {
+      "title": "IDEA Search Everywhere",
+      "properties": {
+        "ideaSearchEverywhere.excludeFiles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Globs of workspace-relative paths to keep out of every tab and out of the index. Folders count as a hit. `**` crosses directories, `*` and `?` do not cross `/`, a leading `/` anchors at the workspace root and a bare name matches at any depth."
+        },
+        "ideaSearchEverywhere.symbolIndexIncludes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Globs whose VCS-ignored files still get their symbols parsed. Without them an ignored file is indexed by name only."
+        },
+        "ideaSearchEverywhere.maxIndexFileMb": {
+          "type": "number",
+          "default": 2,
+          "minimum": 0,
+          "markdownDescription": "Files larger than this are indexed by name only."
+        },
+        "ideaSearchEverywhere.showInternalCommands": {
+          "type": "boolean",
+          "default": false,
+          "description": "List commands whose id starts with an underscore in the Actions tab."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "verify:icons": "node scripts/verify-icons.mjs",
+    "package": "node scripts/package.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/vscode": "^1.146.0",
+    "@vscode/vsce": "^3.2.1",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.7.2"
+  }
+}

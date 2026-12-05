@@ -1,0 +1,97 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/ide-core",
+    "crates/ide-vfs",
+    "crates/ide-text",
+    "crates/ide-extension",
+    "crates/ide-language",
+    "crates/ide-index",
+    "crates/ide-search",
+    "crates/ise-server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "Apache-2.0"
+authors = ["OpenIDEA contributors"]
+
+# Vendored from OpenIDEA (https://github.com/l0ng-ai/openidea, Apache-2.0) at f09d51b.
+# Only the crates Search Everywhere needs are kept; see ../NOTICE-OpenIDEA.
+[workspace.dependencies]
+# internal
+ide-core = { path = "crates/ide-core" }
+ide-vfs = { path = "crates/ide-vfs" }
+ide-text = { path = "crates/ide-text" }
+ide-language = { path = "crates/ide-language" }
+ide-extension = { path = "crates/ide-extension" }
+ide-index = { path = "crates/ide-index" }
+ide-search = { path = "crates/ide-search" }
+ise-types = { path = "crates/ise-types" }
+ise-server = { path = "crates/ise-server" }
+
+# serialization & IPC typing
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+specta = { version = "=2.0.0-rc.25", features = ["derive"] }
+specta-typescript = "0.0.12"
+
+# async & concurrency
+tokio-util = { version = "0.7", features = ["rt"] }
+parking_lot = "0.12"
+rayon = "1"
+
+# errors & diagnostics
+thiserror = "2"
+tracing = "0.1"
+
+# text & fs
+ropey = "1.6"
+encoding_rs = "0.8"
+chardetng = "0.1"
+ignore = "0.4"
+base64 = "0.22"
+globset = "0.4"
+notify = "8"
+trash = "5"
+blake3 = "1"
+dunce = "1"
+dirs = "6"
+zip = { version = "9.2.3", default-features = false, features = ["deflate"] }
+flate2 = "1"
+tar = "0.4"
+
+# search, index, language
+grep-searcher = "0.1"
+grep-regex = "0.1"
+grep-matcher = "0.1"
+nucleo-matcher = "0.3"
+redb = "4"
+tree-sitter = "0.25"
+
+# protocols & integrations
+gix = { version = "0.90", default-features = false }
+portable-pty = "0.9"
+
+# testing
+insta = { version = "1", features = ["yaml"] }
+proptest = "1"
+tempfile = "3"
+
+[profile.dev]
+opt-level = 0
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+opt-level = 3
+panic = "unwind"
+strip = "debuginfo"

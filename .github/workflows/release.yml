@@ -1,0 +1,83 @@
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the sidecar
+        working-directory: core
+        run: cargo build --release -p ise-server
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Package the VSIX
+        run: npm run package -- win32-x64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vsix-windows
+          path: "*.vsix"
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the sidecar, statically linked
+        working-directory: core
+        run: |
+          cargo build --release -p ise-server --target x86_64-unknown-linux-gnu \
+            --config 'target.x86_64-unknown-linux-gnu.rustflags=["-C","target-feature=+crt-static"]'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Package the VSIX
+        env:
+          ISE_SERVER_BIN: core/target/x86_64-unknown-linux-gnu/release/ise-server
+        run: npm run package -- linux-x64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vsix-linux
+          path: "*.vsix"
+          if-no-files-found: error
+
+  publish:
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="build-${{ github.run_number }}"
+          gh release create "$tag" artifacts/*.vsix \
+            --title "Build ${{ github.run_number }}" \
+            --notes "Windows and Linux VSIX for commit ${{ github.sha }}." \
+            --target "${{ github.sha }}"

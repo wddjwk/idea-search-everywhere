@@ -1,0 +1,6 @@
+id = "idl"
+name = "DDS IDL"
+extensions = ["idl"]
+line-comment = "//"
+block-comment = ["/*", "*/"]
+indent = { tab-size = 4, insert-spaces = true }
