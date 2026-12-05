@@ -16,18 +16,9 @@ const targets = process.argv.slice(2).length
   : [`${process.platform === "win32" ? "win32" : process.platform}-${process.arch}`];
 
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-const version = versionFromTags() ?? pkg.version;
-
-/** The newest `vX.Y.Z` tag, when the sources are a git checkout. */
-function versionFromTags() {
-  try {
-    const out = execFileSync("git", ["tag", "--sort=-v:refname"], { cwd: root, encoding: "utf8" });
-    const match = out.split("\n").map((line) => line.trim()).find((line) => /^v\d+\.\d+\.\d+$/.test(line));
-    return match?.slice(1);
-  } catch {
-    return undefined;
-  }
-}
+// package.json is the version: the commit-msg hook keeps it equal to the `vX.Y.Z`
+// a commit message starts with.
+const version = pkg.version;
 
 execFileSync(process.execPath, [join(root, "scripts/build.mjs")], { stdio: "inherit", cwd: root });
 

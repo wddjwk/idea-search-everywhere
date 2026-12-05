@@ -2,7 +2,7 @@
   "name": "idea-search-everywhere",
   "displayName": "IDEA Search Everywhere",
   "description": "IntelliJ IDEA's Search Everywhere as a native VS Code quick pick: types, functions, symbols, text, files and actions.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "publisher": "local",
   "license": "Apache-2.0",
   "engines": {
@@ -160,7 +160,9 @@
     "watch": "node scripts/build.mjs --watch",
     "typecheck": "tsc --noEmit",
     "verify:icons": "node scripts/verify-icons.mjs",
-    "package": "node scripts/package.mjs"
+    "package": "node scripts/package.mjs",
+    "vsix": "node scripts/build-vsix.mjs",
+    "hooks": "node scripts/install-hooks.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

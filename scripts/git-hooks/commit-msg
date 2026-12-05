@@ -1,0 +1,28 @@
+#!/bin/sh
+# The first line of a commit message is the version it ships: `vX.Y.Z <summary>`.
+# That version names the VSIX and titles the GitHub release, so it has to be
+# the version in package.json.
+
+subject=$(head -n 1 "$1")
+
+# Merges, reverts and rebase fixups are not releases.
+case "$subject" in
+  Merge* | Revert* | fixup!* | squash!*) exit 0 ;;
+esac
+
+if ! printf '%s\n' "$subject" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+ .+'; then
+  echo "commit message must start with the version it ships: 'vX.Y.Z <summary>'" >&2
+  echo "got: $subject" >&2
+  exit 1
+fi
+
+version=$(printf '%s\n' "$subject" | sed -E 's/^v([0-9]+\.[0-9]+\.[0-9]+) .*/\1/')
+package_version=$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' package.json | head -n 1)
+
+if [ -n "$package_version" ] && [ "$package_version" != "$version" ]; then
+  echo "the commit says v$version but package.json says $package_version" >&2
+  echo "bump package.json (and core/Cargo.toml) to $version, or fix the message" >&2
+  exit 1
+fi
+
+exit 0
