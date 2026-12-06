@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { fileIconKeyword } from "./fileIcons";
-import { symbolIcon } from "./taxonomy";
+import { SECTION_TITLE, symbolIcon } from "./taxonomy";
 import type { FileRow, Section, SymbolRow, TextRow } from "./types";
 
 /** One result row, before it becomes a quick pick item. */
@@ -9,7 +9,7 @@ export type Row =
   | { kind: "file"; section: Section; row: FileRow; project?: string }
   | { kind: "dir"; section: Section; row: FileRow }
   | { kind: "text"; section: Section; row: TextRow }
-  | { kind: "action"; section: Section; id: string; title: string; category?: string }
+  | { kind: "action"; section: Section; id: string; title: string; category?: string; score?: number }
   | { kind: "more"; section: Section };
 
 let icons: vscode.Uri | undefined;
@@ -105,6 +105,6 @@ export function toItem(row: Row, multiRoot: boolean): vscode.QuickPickItem {
         kind,
       };
     case "more":
-      return { label: "显示更多…", kind };
+      return { label: `… 更多 ${SECTION_TITLE[row.section]}`, kind };
   }
 }

@@ -6,7 +6,7 @@ import type { Server } from "./server";
 import { TAB_ICON, TAB_TITLE, TABS } from "./taxonomy";
 import { toItem } from "./ui";
 import type { Row } from "./ui";
-import type { Tab } from "./types";
+import type { Section, Tab } from "./types";
 
 /** How long typing settles before a search starts. */
 const DEBOUNCE_MS = 60;
@@ -17,7 +17,6 @@ const FUNNEL = { iconPath: new vscode.ThemeIcon("filter"), tooltip: "过滤" };
 const MORE = { iconPath: new vscode.ThemeIcon("ellipsis"), tooltip: "更多" };
 
 const NO_RESULTS = "没有匹配的结果";
-const SHOW_MORE = "显示更多…";
 
 /** The popup currently on screen; `nextTab` / `previousTab` reach it through here. */
 let active: Popup | undefined;
@@ -38,8 +37,8 @@ export function refreshActive(): void {
 export class Popup {
   private readonly pick: vscode.QuickPick<vscode.QuickPickItem>;
   private readonly query: Query;
-  /** The row behind each item, `undefined` for headers and the trailing rows. */
-  private slots: Array<Row | undefined> = [];
+  /** The row behind each item. */
+  private slots: Row[] = [];
   private timer: NodeJS.Timeout | undefined;
   private frame: NodeJS.Timeout | undefined;
   /** The rows of the last render request, and whether it closed the query. */
@@ -48,6 +47,8 @@ export class Popup {
   private answered = "";
   /** The next render puts the cursor on the first row. */
   private selectFirst = false;
+  /** The section whose "more" row the next render puts the cursor back on. */
+  private reselect: Section | undefined;
   private disposed = false;
   tab: Tab;
 
@@ -126,7 +127,7 @@ export class Popup {
     this.timer = setTimeout(() => void this.run(), DEBOUNCE_MS);
   }
 
-  private async run(): Promise<void> {
+  private async run(only?: readonly Section[]): Promise<void> {
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = undefined;
@@ -143,7 +144,7 @@ export class Popup {
     this.answered = key;
     if (this.pick.value.trim()) lastQuery = this.pick.value.trim();
     this.pick.busy = true;
-    await this.query.run(this.tab, this.pick.value, (settled) => this.render(settled));
+    await this.query.run(this.tab, this.pick.value, (settled) => this.render(settled), only);
   }
 
   private render(settled: boolean): void {
@@ -172,12 +173,7 @@ export class Popup {
     }
     const multiRoot = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
     const items = rows.map((row) => ({ ...toItem(row, multiRoot), alwaysShow: true }));
-    const slots: Array<Row | undefined> = rows.map((row) => row);
-    if (this.query.hasMoreRows) {
-      slots.push(undefined);
-      items.push({ label: SHOW_MORE, alwaysShow: true });
-    }
-    this.slots = slots;
+    this.slots = rows;
     this.pick.items = items;
     // A new query lands on its top row; the sections arriving behind it must
     // not drag the cursor back while the user is moving through the list.
@@ -185,17 +181,28 @@ export class Popup {
       this.selectFirst = false;
       this.pick.activeItems = [items[0]];
     }
+    // After "more" the cursor stays on that section's row, which moved down.
+    if (this.reselect) {
+      const section = this.reselect;
+      this.reselect = undefined;
+      const at = rows.findIndex((row) => row.kind === "more" && row.section === section);
+      if (at >= 0) this.pick.activeItems = [items[at]];
+    }
   }
 
   private async accept(): Promise<void> {
     const item = this.pick.activeItems[0];
     if (!item || item.label === NO_RESULTS) return;
-    if (item.label === SHOW_MORE) {
-      if (this.query.showMore()) await this.run();
-      return;
-    }
     const row = this.slots[this.pick.items.indexOf(item)];
     if (!row) return;
+    if (row.kind === "more") {
+      // Only the section that asked for more is fetched again.
+      if (this.query.showMore(row.section, this.tab)) {
+        this.reselect = row.section;
+        await this.run([row.section]);
+      }
+      return;
+    }
     this.pick.hide();
     await open(row, this.server);
   }

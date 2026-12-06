@@ -16,12 +16,12 @@ const out = mkdtempSync(join(tmpdir(), "ise-mix-"));
 /** OpenIDEA's `mixItems`, with Search Everywhere's section order. */
 const MIXED = ["types", "files", "functions", "symbols", "actions", "text"];
 
-function reference(sections, weightOf, query) {
+function reference(sections, itemWeight, query) {
   const rows = [];
   MIXED.forEach((id, rank) => {
     let cap = Infinity;
     (sections.get(id) ?? []).forEach((item, position) => {
-      cap = Math.min(cap, weightOf(item, query, position));
+      cap = Math.min(cap, itemWeight(item, query));
       rows.push({ item, section: id, weight: cap, rank, i: rows.length });
     });
   });
@@ -39,7 +39,7 @@ try {
     platform: "node",
     logLevel: "warning",
   });
-  const { mixItems, weightOf, TEXT_WEIGHT } = await import(pathToFileURL(join(out, "rank.js")).href);
+  const { mixItems, itemWeight, TEXT_WEIGHT } = await import(pathToFileURL(join(out, "rank.js")).href);
 
   const sections = new Map([
     [
@@ -65,7 +65,7 @@ try {
   let failures = 0;
   for (const query of ["navictx", "NavigationId", "nav_id"]) {
     const ours = mixItems(sections, query);
-    const theirs = reference(sections, weightOf, query);
+    const theirs = reference(sections, itemWeight, query);
     const same = ours.length === theirs.length && ours.every((row, i) => row.item.label === theirs[i].item.label && row.section === theirs[i].section);
     console.log(`\n== ${query} == ${same ? "identical" : "DIFFERENT"}`);
     for (const row of ours) console.log(`${String(row.weight).padStart(5)}  ${row.section.padEnd(9)} ${row.item.label}`);

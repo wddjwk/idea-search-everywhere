@@ -10,13 +10,8 @@
 import { MIXED } from "./taxonomy";
 import type { Section } from "./types";
 
-/** Text results sit far below symbol results, whatever their own score. */
+/** Text results sit below name matches that start a word and above scattered name subsequences. */
 export const TEXT_WEIGHT = 350;
-
-/** An exact name match outranks everything else in its section. */
-export const EXACT_WEIGHT = 4000;
-/** Every other symbol keeps the index's order, one point per position. */
-export const POSITION_WEIGHT = 3000;
 
 export interface LocalMatch {
   score: number;
@@ -165,28 +160,26 @@ export interface Weighted {
   label: string;
   /** The path shown under it, for file rows. */
   rel?: string;
+  /** A score the source computed itself (actions); symbols fall back to their name. */
+  score?: number;
+  /** The symbol's container, tried when its own name does not match. */
+  container?: string | null;
 }
 
 /**
- * The weight a row carries into the All tab's fusion. Symbol sections and
- * actions take their order from the source, so an exact name pins the row to
- * the top and every other row decays by its position.
+ * Comparable match degree of a row against the query (IDEA's `MatchingDegree`):
+ * an exact name beats a prefix, which beats a contiguous substring, which beats
+ * camel-hump starts, which beat a scattered subsequence.
  */
-export function weightOf(row: Weighted, query: string, position: number): number {
+export function itemWeight(row: Weighted, query: string): number {
+  const name = (text: string) => matchText(text, query)?.score;
   switch (row.section) {
     case "text":
       return TEXT_WEIGHT;
-    case "types":
-    case "functions":
-    case "symbols":
-    case "actions":
-      return (row.label.toLowerCase() === query.trim().toLowerCase() ? EXACT_WEIGHT : POSITION_WEIGHT) - position;
-    case "files": {
-      const name = matchText(row.label, query)?.score;
-      if (name !== undefined) return name;
-      const rel = row.rel ? matchText(row.rel, query)?.score : undefined;
-      return (rel ?? 0) - 200;
-    }
+    case "files":
+      return name(row.label) ?? (name(row.rel ?? "") ?? 0) - 200;
+    default:
+      return row.score ?? name(row.label) ?? (row.container ? name(`${row.container}.${row.label}`) : undefined) ?? 0;
   }
 }
 
@@ -205,8 +198,8 @@ export function mixItems<T extends Weighted>(sections: ReadonlyMap<Section, read
   const out: Array<Mixed<T> & { rank: number; i: number }> = [];
   MIXED.forEach((id, rank) => {
     let cap = Infinity;
-    (sections.get(id) ?? []).forEach((item, position) => {
-      cap = Math.min(cap, weightOf(item, query, position));
+    (sections.get(id) ?? []).forEach((item) => {
+      cap = Math.min(cap, itemWeight(item, query));
       out.push({ item, section: id, weight: cap, rank, i: out.length });
     });
   });

@@ -2,7 +2,7 @@
   "name": "idea-search-everywhere",
   "displayName": "IDEA Search Everywhere",
   "description": "IntelliJ IDEA's Search Everywhere as a native VS Code quick pick: types, functions, symbols, text, files and actions.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publisher": "local",
   "license": "Apache-2.0",
   "engines": {
