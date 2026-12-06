@@ -19,6 +19,7 @@ fn query(pattern: &str, is_regex: bool) -> SearchQuery {
         context: Default::default(),
         include_excluded: false,
         skip_large_files: false,
+        max_file_bytes: None,
     }
 }
 

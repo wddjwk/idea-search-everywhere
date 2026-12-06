@@ -32,7 +32,7 @@
 **排除的文件**（对所有标签页生效）
 
 - `ideaSearchEverywhere.excludeFiles` 里配置的每一条 glob，可以单独开关。
-- 「忽略 gitignore 文件」：勾上后，被 `.gitignore` / `.ignore` 忽略的文件、文件夹、符号与文本内容都不再出现；取消勾选即可看到它们。
+- 「忽略 gitignore 文件」：勾上后，被 `.gitignore` / `.ignore` 忽略的文件与文件夹根本不进入索引——不枚举、不占内存、不参与任何查询；取消勾选会重扫一次，把它们带回来。
 
 **不在全部中显示**（只影响「全部」标签页）
 
@@ -44,14 +44,12 @@
 |---|---|---|
 | `ideaSearchEverywhere.excludeFiles` | `[]` | 要排除的 glob，作用于所有标签页，并且不会进入索引 |
 | `ideaSearchEverywhere.symbolIndexIncludes` | `[]` | 这些 glob 命中的被忽略文件仍然解析符号（不填则只按文件名索引） |
-| `ideaSearchEverywhere.maxIndexFileMb` | `2` | 超过这个大小的文件只按文件名索引 |
+| `ideaSearchEverywhere.maxIndexFileMb` | `2.5` | 统一的大小上限（MB）：超过它的文件只按文件名索引——不解析符号，文本搜索也跳过（与 IDEA 的 `idea.max.intellisense.filesize` 一致）；`0` 表示不限制。文件仍可按名搜到、可打开 |
 | `ideaSearchEverywhere.showInternalCommands` | `false` | 「功能」标签页里列出 `_` 开头的内部命令 |
 
 glob 写法：`/` 开头表示锚定在工作区根目录；不含 `/` 的名字在任意层级匹配；`**` 可以跨目录，`*` 和 `?` 不能跨 `/`。文件夹本身也算命中。
 
-`files.exclude` 里设为 `true` 的条目同样生效。
-
-被排除的路径完全不会进入索引，也不会被文本搜索读取，因此大仓库里排除 `node_modules` 之类的目录能明显加快索引。
+排除只认两个来源：`excludeFiles`（含漏斗里的 glob 开关）与勾选状态的 gitignore；不读取 `files.exclude` 等其它编辑器配置。被排除的路径完全不会进入索引，也不会被文本搜索读取，因此大仓库里排除 `node_modules` 之类的目录能明显加快索引。多根工作区的每个仓库都会持久化缓存，第二次打开直接热启动。
 
 ## 环境要求
 

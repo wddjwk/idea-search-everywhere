@@ -32,6 +32,7 @@ fn query(pattern: &str) -> SearchQuery {
         context: Default::default(),
         include_excluded: false,
         skip_large_files: false,
+        max_file_bytes: None,
     }
 }
 
@@ -232,18 +233,19 @@ fn scope_rels(root: &Path, scope: &SearchScope) -> Vec<String> {
 
 #[test]
 fn searches_ignored_and_hidden_files_but_not_ignored_folders() {
-    // #1317: like IDEA, only ignored folders are left out; ignored files and dotfiles are searched.
+    // Ignored files and folders are both pruned from the default scope; hidden
+    // (dot) files that no ignore rule matches are still searched.
     // (path, content, walked): every file mentions `needle`.
     let files: &[(&str, &[u8], bool)] = &[
         (".gitignore", b"# needle\ntarget/\n*.log\n.env\nsrc/local/\n", true),
         (".ignore", b"# needle\ngenerated.rs\nout/\n", true),
         ("src/a.rs", b"needle\n", true),
-        // Ignored files outside ignored folders.
-        ("src/generated.rs", b"needle\n", true),
-        ("build.log", b"needle\n", true),
-        (".env", b"needle\n", true),
+        // Ignored files outside ignored folders are pruned too.
+        ("src/generated.rs", b"needle\n", false),
+        ("build.log", b"needle\n", false),
+        (".env", b"needle\n", false),
         ("sub/.gitignore", b"# needle\nlocal.txt\ncache/\n", true),
-        ("sub/local.txt", b"needle\n", true),
+        ("sub/local.txt", b"needle\n", false),
         ("sub/kept.txt", b"needle\n", true),
         // Hidden files and folders.
         (".eslintrc", b"needle\n", true),
@@ -270,7 +272,7 @@ fn searches_ignored_and_hidden_files_but_not_ignored_folders() {
     // A directory scope and an explicit ignored file are searched the same way.
     let dir = SearchScope::Directory { path: ide_core::IpcPath(p.path().join("sub")) };
     let (views, _) = run(p.path(), &SearchQuery { scope: dir, ..query("needle") });
-    assert_eq!(paths(&views), ["sub/.gitignore", "sub/kept.txt", "sub/local.txt"]);
+    assert_eq!(paths(&views), ["sub/.gitignore", "sub/kept.txt"]);
     let one = SearchScope::Files { paths: vec![ide_core::IpcPath(p.path().join("build.log"))] };
     let (views, _) = run(p.path(), &SearchQuery { scope: one, ..query("needle") });
     assert_eq!(paths(&views), ["build.log"]);

@@ -84,10 +84,10 @@ pub(crate) fn external_ignore_candidates(root: &Path) -> Vec<std::path::PathBuf>
 
 /// Existing per-directory ignore files. Adding/removing one changes the
 /// directory mtime, which the manifest already validates before this list is used.
-fn per_dir_ignore_candidates(root: &Path, dirs: &[String]) -> Vec<std::path::PathBuf> {
+fn per_dir_ignore_candidates(filter: &PathFilter, dirs: &[String]) -> Vec<std::path::PathBuf> {
     let mut out = std::collections::BTreeSet::new();
     for rel in dirs {
-        let dir = if rel.is_empty() { root.to_owned() } else { root.join(rel) };
+        let dir = filter.path_of(rel);
         for name in [".gitignore", ".ignore"] {
             let path = dir.join(name);
             if path.is_file() {
@@ -317,7 +317,7 @@ impl Snapshot {
         &self.rels[start..self.rel_ends[file] as usize]
     }
 
-    pub(crate) fn entry(&self, file: usize, root: &Path) -> (FileEntry, Vec<StoredSymbol>) {
+    pub(crate) fn entry(&self, file: usize, filter: &PathFilter) -> (FileEntry, Vec<StoredSymbol>) {
         let meta = self.meta[file];
         let sym_start = if file == 0 { 0 } else { self.meta[file - 1].sym_end as usize };
         let symbols = (sym_start..meta.sym_end as usize)
@@ -343,7 +343,7 @@ impl Snapshot {
             .collect();
         let rel = self.rel(file);
         FileEntry::new(
-            root.join(rel),
+            filter.path_of(rel),
             rel.to_owned(),
             FileRecord { mtime: meta.mtime, size: meta.size, hash: meta.hash, symbols, ignored: meta.ignored },
         )
@@ -483,21 +483,21 @@ impl Store {
     }
 
     /// Writes the current index as one columnar snapshot for fast next start-up.
-    /// Only records persisted below `root` are included; content roots outside it
-    /// are rescanned, as they are for the per-file records.
+    /// Every root is persisted: a content root's files carry its `<name>/` prefix
+    /// in `rel`, which [`PathFilter::path_of`] maps back on load.
     pub(crate) fn save_snapshot(&self, data: &IndexData, filter: &PathFilter, not_after: SystemTime) -> Result<()> {
         let guard = not_after.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
-        let root = filter.root();
         let mut snap = Snapshot { filter: filter.stamp(), stamp: self.stamp.clone(), ..Default::default() };
         let mut dirs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         dirs.insert(String::new());
-        // The folder rows are the walks' own: every folder below the root is one of them.
-        for (path, _, _) in data.dirs.values() {
-            if let Ok(rel) = path.strip_prefix(root) {
-                dirs.insert(rel.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_owned());
-            }
+        for base in filter.extra_bases() {
+            dirs.insert(base);
         }
-        for e in data.files.iter().flatten().filter(|e| e.path.starts_with(root)) {
+        // The folder rows are the walks' own, keyed by display-relative path.
+        for key in data.dirs.keys() {
+            dirs.insert(key.trim_end_matches('/').to_owned());
+        }
+        for e in data.files.iter().flatten() {
             dirs.insert(e.dir().trim_end_matches('/').to_owned());
             snap.rels.push_str(&e.rel);
             snap.rel_ends.push(fit(snap.rels.len())?);
@@ -535,7 +535,7 @@ impl Store {
         }
         let dir_list: Vec<String> = dirs.into_iter().collect();
         for rel in &dir_list {
-            let path = if rel.is_empty() { root.to_owned() } else { root.join(rel) };
+            let path = filter.path_of(rel);
             let mtime = std::fs::symlink_metadata(&path).ok().map(|m| mtime_of(&m)).unwrap_or(0);
             if mtime > guard {
                 let _ = std::fs::remove_file(&self.snapshot);
@@ -552,10 +552,12 @@ impl Store {
             snap.dir_mtimes.push(mtime);
             snap.dir_counts.push(count);
         }
-        let external: std::collections::BTreeSet<std::path::PathBuf> =
-            external_ignore_candidates(root).into_iter().collect();
+        let mut external: std::collections::BTreeSet<std::path::PathBuf> = std::collections::BTreeSet::new();
+        for root in filter.roots() {
+            external.extend(external_ignore_candidates(root));
+        }
         let mut candidates: std::collections::BTreeSet<std::path::PathBuf> =
-            per_dir_ignore_candidates(root, &dir_list).into_iter().collect();
+            per_dir_ignore_candidates(filter, &dir_list).into_iter().collect();
         candidates.extend(external.iter().cloned());
         for path in candidates {
             let meta = std::fs::metadata(&path).ok();
@@ -743,18 +745,13 @@ mod tests {
         let (entry, symbols) =
             FileEntry::new(std::path::PathBuf::from("/p/src/Order.rs"), "src/Order.rs".into(), record);
         data.insert(entry, symbols);
-        // Content roots outside the project root are rescanned, not snapshotted.
-        let (entry, symbols) =
-            FileEntry::new(std::path::PathBuf::from("/elsewhere/x.rs"), "x.rs".into(), FileRecord::default());
-        data.insert(entry, symbols);
-        store
-            .save_snapshot(&data, &PathFilter::new(Path::new("/p"), &Vec::new().into(), &[]), SystemTime::now())
-            .unwrap();
+        let filter = PathFilter::new(Path::new("/p"), &Vec::new().into(), &[]);
+        store.save_snapshot(&data, &filter, SystemTime::now()).unwrap();
 
         let snapshot = store.load_snapshot().expect("snapshot");
         assert_eq!(snapshot.len(), 1);
         assert_eq!(snapshot.rel(0), "src/Order.rs");
-        let (entry, symbols) = snapshot.entry(0, Path::new("/p"));
+        let (entry, symbols) = snapshot.entry(0, &filter);
         assert_eq!(&*entry.rel, "src/Order.rs");
         assert_eq!(symbols.len(), 1);
         assert_eq!(symbols[0].name, "OrderController");

@@ -553,6 +553,27 @@ fn explicit_content_roots_list_their_own_ignored_folders_by_name() {
 }
 
 #[test]
+fn gitignore_switch_prunes_and_restores_the_scope() {
+    let fx = Fixture::new(&[("src/app.ts", "export class App {}\n"), ("src/debug.log", "needle\n")]);
+    let idx = fx.open();
+    std::fs::write(fx.root.join(".gitignore"), "*.log\n").unwrap();
+    // Default options list ignored files by name.
+    assert!(files(&idx, "debug.log").iter().any(|p| p == "src/debug.log"));
+
+    let mut opts = crate::IndexOptions::default();
+    opts.hide_ignored = true;
+    assert!(idx.set_options(&opts));
+    assert!(idx.wait_idle(WAIT));
+    // Pruned from the scope: gone even when ignored files are asked for.
+    assert!(idx.find_files_with("debug", 20, true).is_empty());
+
+    opts.hide_ignored = false;
+    assert!(idx.set_options(&opts));
+    assert!(idx.wait_idle(WAIT));
+    assert!(files(&idx, "debug.log").iter().any(|p| p == "src/debug.log"));
+}
+
+#[test]
 fn second_window_on_same_project_works_in_memory() {
     let fx = sample();
     let a = fx.open();

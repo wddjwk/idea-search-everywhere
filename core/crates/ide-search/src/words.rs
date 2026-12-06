@@ -46,6 +46,7 @@ pub fn files_with_word(
         context: SearchContext::Any,
         include_excluded: false,
         skip_large_files: true,
+        max_file_bytes: None,
     };
     let stop = cancel.child_token();
     let found = Mutex::new(WordFiles::default());
@@ -77,7 +78,7 @@ mod tests {
         fs::create_dir_all(root.join("pkg/ignored")).unwrap();
         fs::create_dir_all(root.join("build")).unwrap();
         fs::write(root.join(".gitignore"), "ignored/\nlocal.py\n").unwrap();
-        // An ignored file outside ignored folders is still a candidate, as in IDEA.
+        // Ignored files are pruned from the default scope, like ignored folders.
         fs::write(root.join("pkg/local.py"), "get_value\n").unwrap();
         fs::write(root.join("pkg/use.py"), "x.get_value(1)\n").unwrap();
         fs::write(root.join("pkg/longer.py"), "get_values()\n").unwrap();
@@ -95,7 +96,7 @@ mod tests {
         assert_eq!(
             found,
             WordFiles {
-                files: vec![root.join("pkg/local.py"), root.join("pkg/open.py"), root.join("pkg/use.py")],
+                files: vec![root.join("pkg/open.py"), root.join("pkg/use.py")],
                 limit_hit: false
             }
         );

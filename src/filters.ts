@@ -122,26 +122,17 @@ export function hiddenGlob(relPath: string, filters: Filters, globs: readonly st
 }
 
 /**
- * The exclude globs the sidecar applies: the settings globs and the
- * `files.exclude` entries set to `true`. The funnel filters rows in the host
- * instead, so toggling it never changes what the index walks.
+ * The configuration the sidecar runs with. Exclusion has exactly two sources:
+ * the user's `excludeFiles` globs (minus the ones the funnel switched off) and
+ * the gitignore switch. No other editor configuration is read.
  */
-export function effectiveExcludes(settings: string[]): string[] {
-  const globs = [...settings];
-  const filesExclude = vscode.workspace.getConfiguration("files").get<Record<string, boolean>>("exclude") ?? {};
-  for (const [glob, on] of Object.entries(filesExclude)) if (on) globs.push(glob);
-  return [...new Set(globs)];
-}
-
-/** The configuration the sidecar runs with; the globs the funnel switched off stay in the index. */
-export function readConfig(disabledGlobs: readonly string[] = []): Config {
+export function readConfig(filters: Filters): Config {
   const config = vscode.workspace.getConfiguration("ideaSearchEverywhere");
   return {
-    excludeFiles: effectiveExcludes(config.get<string[]>("excludeFiles") ?? []).filter(
-      (glob) => !disabledGlobs.includes(glob),
-    ),
+    excludeFiles: (config.get<string[]>("excludeFiles") ?? []).filter((glob) => !filters.disabledGlobs.includes(glob)),
     symbolIndexIncludes: config.get<string[]>("symbolIndexIncludes") ?? [],
-    maxIndexFileMb: config.get<number>("maxIndexFileMb") ?? 2,
+    maxIndexFileMb: config.get<number>("maxIndexFileMb") ?? 2.5,
+    hideIgnored: filters.hideIgnored,
   };
 }
 

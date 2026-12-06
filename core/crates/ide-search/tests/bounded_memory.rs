@@ -68,6 +68,7 @@ fn query(context: SearchContext) -> SearchQuery {
         context,
         include_excluded: false,
         skip_large_files: false,
+        max_file_bytes: None,
     }
 }
 

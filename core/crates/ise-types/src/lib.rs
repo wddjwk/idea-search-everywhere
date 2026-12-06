@@ -11,12 +11,22 @@ pub struct Config {
     pub exclude_files: Vec<String>,
     #[serde(default)]
     pub symbol_index_includes: Vec<String>,
+    /// The single size limit (MB): files above it are name-only — no symbols
+    /// parsed and text search skips them. `<= 0` means no limit.
     #[serde(default = "default_max_index_file_mb")]
     pub max_index_file_mb: f64,
+    /// When true, `.gitignore` / `.ignore` files are pruned from the index scope
+    /// itself: never walked, never listed, never searched. Toggling rescans.
+    #[serde(default = "default_hide_ignored")]
+    pub hide_ignored: bool,
 }
 
 fn default_max_index_file_mb() -> f64 {
-    2.0
+    2.5
+}
+
+fn default_hide_ignored() -> bool {
+    true
 }
 
 #[derive(Debug, Deserialize)]

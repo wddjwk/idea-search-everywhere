@@ -104,6 +104,7 @@ mod tests {
             context: Default::default(),
             include_excluded: false,
             skip_large_files: false,
+            max_file_bytes: None,
         }
     }
 

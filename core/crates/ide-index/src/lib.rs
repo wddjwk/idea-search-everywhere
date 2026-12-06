@@ -88,6 +88,9 @@ pub struct IndexOptions {
     pub max_symbol_file_bytes: Option<u64>,
     /// Globs (gitignore syntax, project-relative) whose VCS-ignored files still get symbols.
     pub symbol_index_includes: Vec<String>,
+    /// Prune `.gitignore` / `.ignore` paths from the index scope entirely (the
+    /// funnel's gitignore switch). Changing it rescans.
+    pub hide_ignored: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, Type)]
@@ -160,7 +163,7 @@ impl ProjectIndex {
             return Err(ide_core::IdeError::not_found(format!("{} is not a directory", root.display())));
         }
         let store = store::Store::open(cache_dir, &root, &syntax.fingerprint());
-        let filter = filter::PathFilter::new(&root, &content_roots.into(), &excludes);
+        let filter = filter::PathFilter::new(&root, &content_roots.into(), &excludes).hide_ignored(options.hide_ignored);
         let shared = Arc::new(Shared::new(filter, languages, syntax, sink, store, &options));
         Self::start(shared, root, true)
     }
@@ -214,6 +217,11 @@ impl ProjectIndex {
     /// background (unchanged files are not re-read). Returns whether anything changed.
     pub fn set_options(&self, options: &IndexOptions) -> bool {
         if self.shared.set_options(options) {
+            // The gitignore switch changes what the walk enumerates, so the
+            // filter is rebuilt and the scope rescanned (ignored rows dropped
+            // or brought back).
+            let filter = self.shared.filter().reload().hide_ignored(options.hide_ignored);
+            self.shared.set_filter(filter);
             self.shared.enqueue(Job::Rescan);
             return true;
         }
@@ -404,10 +412,13 @@ impl ProjectIndex {
     /// exclude, unless `include_ignored` asks for them.
     pub fn find_dirs_with(&self, query: &str, limit: usize, include_ignored: bool) -> Vec<FileMatch> {
         let d = self.shared.data.read();
-        let ignored = if include_ignored {
+        let filter = self.shared.filter();
+        // When the scope already prunes ignored folders there is nothing to
+        // classify: skip the per-directory ignore scan entirely.
+        let ignored = if include_ignored || filter.hides_ignored() {
             HashSet::new()
         } else {
-            self.shared.filter().ignored_dirs(d.dirs_hot.rows.iter().map(|row| row.path.as_path()))
+            filter.ignored_dirs(d.dirs_hot.rows.iter().map(|row| row.path.as_path()))
         };
         matching::find_dirs(&d, query, &self.roots(), limit, &|path| !ignored.contains(path))
     }

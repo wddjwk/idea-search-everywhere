@@ -337,10 +337,9 @@ impl Shared {
         let Some(snapshot) = store.load_snapshot() else { return Err("no snapshot for this build") };
         let loaded = load_started.elapsed();
         let filter = self.filter();
-        if filter.has_extra_roots() || snapshot.filter() != filter.stamp() {
+        if snapshot.filter() != filter.stamp() {
             return Err("index scope changed");
         }
-        let root = filter.root();
         let validation_started = Instant::now();
         // In parallel: on a network share each stat is a round trip.
         let cancelled = &self.cancelled;
@@ -350,7 +349,7 @@ impl Shared {
                     return false;
                 }
                 let rel = snapshot.dir(i);
-                let path = if rel.is_empty() { root.to_owned() } else { root.join(rel) };
+                let path = filter.path_of(rel);
                 std::fs::symlink_metadata(&path)
                     .is_ok_and(|meta| meta.is_dir() && mtime_of(&meta) == snapshot.dir_mtime(i))
             })
@@ -361,7 +360,12 @@ impl Shared {
         if !dirs_valid {
             return Err("directory changed");
         }
-        let external = crate::store::external_ignore_candidates(root);
+        let mut external: Vec<std::path::PathBuf> = Vec::new();
+        for root in filter.roots() {
+            external.extend(crate::store::external_ignore_candidates(root));
+        }
+        external.sort();
+        external.dedup();
         let saved_external: Vec<&str> = (0..snapshot.ignore_len())
             .filter(|&i| snapshot.ignore_external(i))
             .map(|i| snapshot.ignore_path(i))
@@ -406,7 +410,7 @@ impl Shared {
                     if cancelled.load(Ordering::Relaxed) {
                         return None;
                     }
-                    let path = if dir.is_empty() { root.to_owned() } else { root.join(dir) };
+                    let path = filter.path_of(dir);
                     let listed: HashMap<std::ffi::OsString, std::fs::Metadata> = std::fs::read_dir(&path)
                         .ok()?
                         .filter_map(|e| {
@@ -424,7 +428,7 @@ impl Shared {
                             {
                                 return None;
                             }
-                            Some(snapshot.entry(i, root))
+                            Some(snapshot.entry(i, &filter))
                         })
                         .collect::<Option<Vec<_>>>()
                 })
@@ -439,9 +443,11 @@ impl Shared {
         let dirs: Vec<(Box<str>, PathBuf, u32)> = (0..snapshot.dirs_len())
             .filter_map(|i| {
                 let rel = snapshot.dir(i);
-                (!rel.is_empty()).then(|| {
+                // The project root and each content root's base are validated but
+                // are not searchable folder rows of their own.
+                (!rel.is_empty() && !filter.is_extra_base(rel)).then(|| {
                     let key = format!("{rel}/");
-                    (key.into_boxed_str(), root.join(rel), snapshot.dir_count(i))
+                    (key.into_boxed_str(), filter.path_of(rel), snapshot.dir_count(i))
                 })
             })
             .collect();
@@ -475,7 +481,7 @@ impl Shared {
             recent
         });
         let mut r = self.recent.lock();
-        for p in recent.into_iter().map(|rel| root.join(rel)) {
+        for p in recent.into_iter().map(|rel| filter.path_of(&rel)) {
             if !r.contains(&p) {
                 r.push(p);
             }
@@ -484,8 +490,8 @@ impl Shared {
         Ok(())
     }
 
-    fn load_recent(&self, store: &Store, root: &Path) {
-        let recent: Vec<PathBuf> = store.load_recent().into_iter().map(|rel| root.join(rel)).collect();
+    fn load_recent(&self, store: &Store, filter: &crate::filter::PathFilter) {
+        let recent: Vec<PathBuf> = store.load_recent().into_iter().map(|rel| filter.path_of(&rel)).collect();
         let mut r = self.recent.lock();
         for p in recent {
             if !r.contains(&p) {
@@ -497,7 +503,7 @@ impl Shared {
 
     fn load_persisted(&self, found: &[Found]) {
         let Some(store) = &self.store else { return };
-        let root = self.filter().root().to_owned();
+        let filter = self.filter();
         let seen: HashSet<&Path> = found.iter().map(|f| f.path.as_path()).collect();
         let started = Instant::now();
         match store.load_snapshot() {
@@ -510,8 +516,8 @@ impl Shared {
                             if !safe_rel(rel) {
                                 return None;
                             }
-                            let path = root.join(rel);
-                            seen.contains(path.as_path()).then(|| snapshot.entry(i, &root))
+                            let path = filter.path_of(rel);
+                            seen.contains(path.as_path()).then(|| snapshot.entry(i, &filter))
                         })
                         .collect()
                 });
@@ -539,11 +545,11 @@ impl Shared {
                             .into_par_iter()
                             .filter(|(rel, _)| {
                                 safe_rel(rel) && {
-                                    let path = root.join(rel);
+                                    let path = filter.path_of(rel);
                                     seen.contains(path.as_path())
                                 }
                             })
-                            .map(|(rel, rec)| FileEntry::new(root.join(&rel), rel, rec))
+                            .map(|(rel, rec)| FileEntry::new(filter.path_of(&rel), rel, rec))
                             .collect()
                     });
                     let mut d = self.data.write();
@@ -562,7 +568,7 @@ impl Shared {
                 Err(e) => tracing::warn!("index cache load failed: {e}"),
             },
         }
-        self.load_recent(store, &root);
+        self.load_recent(store, &filter);
     }
 
     /// A cancelled scan (project closed) still ends its progress task and the indexing state.
@@ -1692,6 +1698,38 @@ mod metric_tests {
         assert_eq!((counts.discovered, counts.metadata_reused, counts.scheduled), (1, 1, 0));
         assert_eq!(counts.outcomes, ExtractionCounts::default());
         assert_eq!(index.data.read().symbol_count, 1);
+    }
+
+    #[test]
+    fn warm_start_hydrates_every_content_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(dir.path()).unwrap();
+        let root = base.join("app");
+        let shared = base.join("shared-lib");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(shared.join("src")).unwrap();
+        std::fs::write(root.join("src/a.rs"), "fn alpha() {}\n").unwrap();
+        std::fs::write(shared.join("src/b.rs"), "fn beta() {}\n").unwrap();
+        let cache = base.join("cache");
+        let roots = crate::IndexRoots::from(vec![shared.clone()]);
+        let open = || {
+            let mut index = Shared::new(
+                PathFilter::new(&root, &roots, &[]),
+                Arc::new(LanguageRegistry::load(None).unwrap()),
+                Arc::new(Syntax::new()),
+                Arc::new(ide_core::NullSink),
+                None,
+                &crate::IndexOptions::default(),
+            );
+            index.store = Some(Store::open(&cache, &root, "metrics-test").unwrap());
+            index
+        };
+        open().scan(None, &[], None, SystemTime::now()).unwrap();
+        let index = open();
+        // A second content root used to reject the snapshot outright; now it hydrates.
+        assert_eq!(index.try_fast_start(), Ok(()));
+        assert_eq!(index.parsed.load(Ordering::Relaxed), 0);
+        assert_eq!(index.data.read().file_count, 2);
     }
 
     #[test]

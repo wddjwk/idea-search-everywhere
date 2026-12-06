@@ -60,6 +60,11 @@ pub struct SearchQuery {
     #[serde(default)]
     #[specta(optional)]
     pub skip_large_files: bool,
+    /// Overrides the size cap of `skip_large_files` (bytes). `None` keeps
+    /// [`MAX_CODE_INSIGHT_FILE_BYTES`]; the text search sets its own configurable limit.
+    #[serde(default)]
+    #[specta(optional)]
+    pub max_file_bytes: Option<u64>,
 }
 
 /// IDEA's search context: matches anywhere, only in, or outside comments and
@@ -290,7 +295,9 @@ pub fn search_in_context(
         literals,
         max_matches: query.max_matches,
         ignore_rules: !query.include_excluded,
-        max_file_bytes: query.skip_large_files.then_some(MAX_CODE_INSIGHT_FILE_BYTES),
+        max_file_bytes: query
+            .max_file_bytes
+            .or(query.skip_large_files.then_some(MAX_CODE_INSIGHT_FILE_BYTES)),
         text,
         cancel,
         on_file,

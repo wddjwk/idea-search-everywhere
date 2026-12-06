@@ -47,8 +47,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push({ dispose: () => server?.dispose() });
   await startServer(output);
 
-  // The funnel filters rows in the host, so a section or gitignore toggle never
-  // touches the index; a glob it switched off leaves the index scope instead.
+  // The funnel's glob and gitignore switches change the index scope (a rescan);
+  // the section checkboxes only shape the All tab and never touch the index.
   const onFilterChange = () => {
     void saveFilters(context, filters);
     pushConfig();
@@ -83,7 +83,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((event) => {
-      if (event.affectsConfiguration("ideaSearchEverywhere") || event.affectsConfiguration("files.exclude")) {
+      if (event.affectsConfiguration("ideaSearchEverywhere")) {
         pushConfig();
       }
     }),
@@ -152,7 +152,7 @@ function showInternalCommands(): boolean {
 }
 
 function pushConfig(): void {
-  void server?.setConfig(readConfig(filters.disabledGlobs)).catch(() => undefined);
+  void server?.setConfig(readConfig(filters)).catch(() => undefined);
 }
 
 async function startServer(output: vscode.OutputChannel): Promise<void> {
@@ -161,7 +161,7 @@ async function startServer(output: vscode.OutputChannel): Promise<void> {
   server.stop();
   server.start();
   try {
-    await server.initialize({ roots: folders.map((folder) => folder.uri.fsPath), ...readConfig(filters.disabledGlobs) });
+    await server.initialize({ roots: folders.map((folder) => folder.uri.fsPath), ...readConfig(filters) });
   } catch (error) {
     output.appendLine(`initialize failed: ${String(error)}`);
     void vscode.window.showWarningMessage(`IDEA Search Everywhere: 索引服务启动失败（${String(error)}）`);

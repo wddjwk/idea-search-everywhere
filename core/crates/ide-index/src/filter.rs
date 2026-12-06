@@ -24,6 +24,9 @@ pub(crate) struct PathFilter {
     /// Content roots outside `root`, indexed as `<folder name>/<path>`.
     extra: Vec<ExtraRoot>,
     excludes: GlobSet,
+    /// When true, ignore-matched files and folders are pruned from the walk
+    /// entirely (not enumerated, not listed). When false they are listed by name.
+    hide_ignored: bool,
     /// What the filter was built from: `(extra roots, exclude globs)`.
     config: (crate::IndexRoots, Vec<String>),
 }
@@ -164,8 +167,20 @@ impl PathFilter {
             include_root: extra_roots.include_root,
             extra,
             excludes,
+            hide_ignored: false,
             config: (extra_roots.clone(), exclude_globs.to_vec()),
         }
+    }
+
+    /// Sets whether ignore-matched paths are pruned from the walk (true) or
+    /// listed by name (false). Part of the persisted-scope stamp.
+    pub(crate) fn hide_ignored(mut self, hide: bool) -> Self {
+        self.hide_ignored = hide;
+        self
+    }
+
+    pub(crate) fn hides_ignored(&self) -> bool {
+        self.hide_ignored
     }
 
     /// Whether the filter was built from these roots and globs.
@@ -177,8 +192,13 @@ impl PathFilter {
     /// snapshot is only trusted when this still matches.
     pub(crate) fn stamp(&self) -> String {
         // The marker names the walk's behaviour, so a snapshot written by an
-        // older walk (which pruned ignored folders) is never trusted.
-        let mut stamp = format!("ignored_folders=listed\ninclude_root={}\n", self.config.0.include_root);
+        // older walk (which listed ignored folders) is never trusted.
+        let mut stamp = format!(
+            "ignored_folders={}\ninclude_root={}\nhide_ignored={}\n",
+            if self.hide_ignored { "pruned" } else { "listed" },
+            self.config.0.include_root,
+            self.hide_ignored,
+        );
         for folder in &self.config.0.folders {
             stamp.push_str(&folder.to_string_lossy());
             stamp.push('\n');
@@ -199,16 +219,7 @@ impl PathFilter {
     }
 
     pub(crate) fn reload(&self) -> Self {
-        Self::new(&self.root, &self.config.0, &self.config.1)
-    }
-
-    pub(crate) fn root(&self) -> &Path {
-        &self.root
-    }
-
-    /// Whether content roots outside the project root are indexed with it.
-    pub(crate) fn has_extra_roots(&self) -> bool {
-        !self.extra.is_empty()
+        Self::new(&self.root, &self.config.0, &self.config.1).hide_ignored(self.hide_ignored)
     }
 
     /// The project root, then the extra content roots.
@@ -246,14 +257,41 @@ impl PathFilter {
         })
     }
 
-    /// Key of `path` in the persistent store: only files below the project root
-    /// are persisted (extra content roots are rescanned when the project opens).
+    /// Key of `path` in the persistent store: its display-relative path, which
+    /// for a content root carries the `<root name>/` prefix. Every root is
+    /// persisted; [`Self::path_of`] maps the key back to the absolute path.
     pub(crate) fn store_key(&self, path: &Path) -> Option<String> {
-        if !self.include_root || self.extra.iter().any(|e| path.starts_with(&e.path)) {
-            return None;
+        self.rel(path)
+    }
+
+    /// The absolute path a display-relative key (or recent-file key) points at:
+    /// a `<root name>/…` prefix resolves into that content root, anything else
+    /// into the project root. An absolute path is left as it is.
+    pub(crate) fn path_of(&self, rel: &str) -> PathBuf {
+        if Path::new(rel).is_absolute() {
+            return PathBuf::from(rel);
         }
-        let rel = rel_string(path.strip_prefix(&self.root).ok()?);
-        (!rel.is_empty()).then_some(rel)
+        for e in &self.extra {
+            if rel == e.name {
+                return e.path.clone();
+            }
+            if let Some(rest) = rel.strip_prefix(&format!("{}/", e.name)) {
+                return e.path.join(rest);
+            }
+        }
+        self.root.join(rel)
+    }
+
+    /// Whether `rel` names a content root's own base folder (validated on a warm
+    /// start, but not a searchable folder row of its own).
+    pub(crate) fn is_extra_base(&self, rel: &str) -> bool {
+        self.extra.iter().any(|e| e.name == rel)
+    }
+
+    /// The display prefixes of the content roots, for the snapshot's directory
+    /// manifest (each root's own folder is validated on a warm start).
+    pub(crate) fn extra_bases(&self) -> Vec<String> {
+        self.extra.iter().map(|e| e.name.clone()).collect()
     }
 
     /// Recent Files' stored form: the store key for a project file, the absolute
@@ -346,11 +384,25 @@ impl PathFilter {
     /// The folders directly in `dir` that the index would walk.
     pub(crate) fn child_dirs(&self, dir: &Path) -> Vec<PathBuf> {
         let Some(mut builder) = self.walker(dir) else { return Vec::new() };
+        let hide = self.hide_ignored;
+        let matcher = hide.then(|| self.base_of(dir).map(|(root, _)| ignore_matcher(root))).flatten();
+        let root = self.base_of(dir).map(|(r, _)| r.to_path_buf());
         builder
             .max_depth(Some(1))
             .build()
             .flatten()
             .filter(|e| e.depth() == 1 && e.file_type().is_some_and(|t| t.is_dir()))
+            .filter(|e| {
+                if !hide {
+                    return true;
+                }
+                let (Some(matcher), Some(root)) = (matcher.as_ref(), root.as_ref()) else { return true };
+                let mut matcher = matcher.clone();
+                match e.path().strip_prefix(root) {
+                    Ok(rel) => !matcher.matched(rel, true).is_ignore(),
+                    Err(_) => true,
+                }
+            })
             .map(|e| e.into_path())
             .collect()
     }
@@ -395,6 +447,7 @@ impl PathFilter {
         // Keep the matcher's root at the content root, even for a watcher scan
         // starting inside an ignored folder, so ancestor rules still apply.
         let matcher = ignore_matcher(root);
+        let hide = self.hide_ignored;
         let (tx, rx) = mpsc::channel::<(Vec<Found>, Vec<PathBuf>)>();
         builder.max_depth(max_depth).build_parallel().run(|| {
             let mut matcher = matcher.clone();
@@ -408,11 +461,13 @@ impl PathFilter {
                 if rel.as_os_str().is_empty() {
                     return WalkState::Continue;
                 }
-                // An ignored folder is still descended into: its files are listed
-                // by name like any other ignored file. Matching it here keeps the
-                // ancestor rules cached for everything below.
                 if entry.file_type().is_some_and(|t| t.is_dir()) {
-                    matcher.matched(rel, true);
+                    let ignored = matcher.matched(rel, true).is_ignore();
+                    // Hiding ignored paths prunes the whole subtree: it is never
+                    // enumerated, so it costs no rows, no memory and no query.
+                    if hide && ignored {
+                        return WalkState::Skip;
+                    }
                     batch.dirs.push(entry.into_path());
                     return WalkState::Continue;
                 }
@@ -420,6 +475,9 @@ impl PathFilter {
                     && let Ok(meta) = entry.metadata()
                 {
                     let ignored = matcher.matched(rel, false).is_ignore();
+                    if hide && ignored {
+                        return WalkState::Continue;
+                    }
                     batch.items.push(Found {
                         path: entry.into_path(),
                         mtime: mtime_of(&meta),
@@ -706,7 +764,8 @@ tmp/
             .collect();
         found.sort();
         assert_eq!(found, ["shared-lib/.gitignore", "shared-lib/out/x.rs", "shared-lib/src/b.rs", "src/a.rs"]);
-        assert_eq!(filter.store_key(&shared.join("src/b.rs")), None, "extra roots are not persisted");
+        assert_eq!(filter.store_key(&shared.join("src/b.rs")).as_deref(), Some("shared-lib/src/b.rs"));
+        assert_eq!(filter.path_of("shared-lib/src/b.rs"), shared.join("src/b.rs"));
         assert_eq!(filter.store_key(&root.join("src/a.rs")).as_deref(), Some("src/a.rs"));
         assert!(!filter.is_excluded(&shared.join("src/new.rs")));
         assert!(filter.is_excluded(&shared.join("target/y.rs")));
@@ -771,7 +830,8 @@ tmp/
             found,
             [".wt/feature/.gitignore", ".wt/feature/out/c.rs", ".wt/feature/src/b.rs", "lib/d.rs", "src/a.rs"]
         );
-        assert_eq!(filter.store_key(&nested.join("src/b.rs")), None, "extra roots are not persisted");
+        assert_eq!(filter.store_key(&nested.join("src/b.rs")).as_deref(), Some(".wt/feature/src/b.rs"));
+        assert_eq!(filter.path_of(".wt/feature/src/b.rs"), nested.join("src/b.rs"));
         assert!(!filter.is_excluded(&nested.join("src/new.rs")));
         assert!(!filter.is_excluded(&nested.join("out/new.rs")));
         assert!(!filter.is_excluded(&root.join(".wt/other/x.rs")));
@@ -815,5 +875,28 @@ tmp/
             assert!(filter.list_dir(&subtree).files.is_empty());
             assert!(!dirs.iter().any(|d| d.starts_with(root.join(folder))));
         }
+    }
+
+    #[test]
+    fn hiding_ignored_prunes_files_and_folders_from_the_walk() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        for f in ["src/a.rs", "src/debug.log", "build/out.rs", "build/nested/deep.rs", "keep.rs"] {
+            touch(&root, f);
+        }
+        std::fs::write(root.join(".gitignore"), "*.log\nbuild/\n").unwrap();
+        let filter = PathFilter::new(&root, &vec![].into(), &[]).hide_ignored(true);
+        let walked = filter.walk(&root, &AtomicBool::new(false));
+        let mut found: Vec<String> = walked.files.iter().filter_map(|f| filter.rel(&f.path)).collect();
+        found.sort();
+        assert_eq!(found, [".gitignore", "keep.rs", "src/a.rs"]);
+        assert!(walked.files.iter().all(|f| !f.ignored), "no ignored row survives");
+        assert!(!walked.dirs.iter().any(|d| d.starts_with(root.join("build"))), "ignored folder pruned");
+        assert!(filter.list_dir(&root.join("build")).files.is_empty());
+        assert!(!filter.child_dirs(&root).contains(&root.join("build")));
+        assert!(filter.stamp().contains("hide_ignored=true"));
+        // The same scope listing ignored files keeps them, flagged.
+        let listed = PathFilter::new(&root, &vec![].into(), &[]);
+        assert!(listed.walk(&root, &AtomicBool::new(false)).files.iter().any(|f| f.ignored));
     }
 }

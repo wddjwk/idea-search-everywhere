@@ -198,13 +198,13 @@ pub(crate) fn run(req: Request<'_>) -> IdeResult<SearchSummary> {
 /// A per-thread file visitor of [`walk_files`].
 pub(crate) type VisitFile<'s> = Box<dyn FnMut(&Path) -> WalkState + Send + 's>;
 
-/// Visits the files below `roots` (and the roots that are files) in parallel,
-/// the way IDEA's project scope sees them: directories ignored by
-/// `.gitignore` / `.ignore` / `info/exclude` are skipped with everything in
-/// them, while ignored files elsewhere (`.env`) and hidden files and folders
-/// (`.github`, `.eslintrc`) are visited. `.git`, symlinks and archives (jar,
-/// zip: browsed, not searched) are never visited. Without `ignore_rules` the
-/// ignored directories are visited too.
+/// Visits the files below `roots` (and the roots that are files) in parallel.
+/// With `ignore_rules` the walker natively leaves out everything `.gitignore` /
+/// `.ignore` / `info/exclude` match (folders and files alike) and yields the rest
+/// directly; hidden files and folders (`.github`, `.eslintrc`) are kept. Without
+/// `ignore_rules` nothing is pruned and each folder's files come from listing it,
+/// so ignored files are visited too. `.git`, symlinks and archives (jar, zip:
+/// browsed, not searched) are never visited.
 pub(crate) fn walk_files<'s>(
     roots: &[PathBuf],
     ignore_rules: bool,
@@ -241,23 +241,31 @@ pub(crate) fn walk_files<'s>(
                 if skip_dir(entry.path()) {
                     return WalkState::Skip;
                 }
-                // The walker drops ignored files unseen, so the files of every walked
-                // directory come from listing it; the walker only picks the directories.
-                let Ok(children) = std::fs::read_dir(entry.path()) else { return WalkState::Continue };
-                for child in children.flatten() {
-                    let path = child.path();
-                    if child.file_name() != ".git"
-                        && child.file_type().is_ok_and(|t| t.is_file())
-                        && !ide_vfs::is_archive_file(&path)
-                        && matches!(visit(&path), WalkState::Quit)
-                    {
-                        return WalkState::Quit;
+                // Including ignored files: the walker prunes nothing, so each
+                // folder's files come from listing it (ignored files included).
+                if !ignore_rules {
+                    let Ok(children) = std::fs::read_dir(entry.path()) else { return WalkState::Continue };
+                    for child in children.flatten() {
+                        let path = child.path();
+                        if child.file_name() != ".git"
+                            && child.file_type().is_ok_and(|t| t.is_file())
+                            && !ide_vfs::is_archive_file(&path)
+                            && matches!(visit(&path), WalkState::Quit)
+                        {
+                            return WalkState::Quit;
+                        }
                     }
                 }
                 WalkState::Continue
-            } else if file_type.is_file() && entry.depth() == 0 && !ide_vfs::is_archive_file(entry.path()) {
-                // A root that is a file (an explicit file list); files below roots come from listings.
-                visit(entry.path())
+            } else if file_type.is_file() && !ide_vfs::is_archive_file(entry.path()) {
+                // Default path: the walker has already left ignored files and
+                // folders out, so its own file entries are visited directly —
+                // no second listing of every directory.
+                if ignore_rules || entry.depth() == 0 {
+                    visit(entry.path())
+                } else {
+                    WalkState::Continue
+                }
             } else {
                 WalkState::Continue
             }

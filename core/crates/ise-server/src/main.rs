@@ -78,6 +78,9 @@ struct Open {
     roots: Vec<PathBuf>,
     excludes: Vec<String>,
     options: IndexOptions,
+    /// The unified size cap in bytes (same limit as symbol parsing); `None`
+    /// searches files of any size.
+    max_file_bytes: Option<u64>,
 }
 
 struct Server {
@@ -130,9 +133,20 @@ impl Server {
         let config: Config = parse(params)?;
         let Some(open) = self.open.read().clone() else { return Ok(json!({ "changed": false })) };
         let options = options_of(&config);
+        let cap = text_cap(&config);
         let mut changed = open.index.set_scope(roots_of(&open.roots), config.exclude_files.clone());
         changed |= open.index.set_options(&options);
-        Ok(json!({ "changed": changed }))
+        let cap_changed = open.max_file_bytes != cap;
+        if changed || cap_changed {
+            *self.open.write() = Some(Arc::new(Open {
+                index: open.index.clone(),
+                roots: open.roots.clone(),
+                excludes: config.exclude_files.clone(),
+                options,
+                max_file_bytes: cap,
+            }));
+        }
+        Ok(json!({ "changed": changed || cap_changed }))
     }
 
     fn status(&self) -> Result<Value, String> {
@@ -156,6 +170,7 @@ impl Server {
             exclude_files: open.excludes.clone(),
             symbol_index_includes: open.options.symbol_index_includes.clone(),
             max_index_file_mb: open.options.max_symbol_file_bytes.unwrap_or(0) as f64 / (1024.0 * 1024.0),
+            hide_ignored: open.options.hide_ignored,
         };
         let cache = cache_dir(&open.roots[0]);
         self.open.write().take();
@@ -305,7 +320,14 @@ fn options_of(config: &Config) -> IndexOptions {
     IndexOptions {
         max_symbol_file_bytes: Some((config.max_index_file_mb.max(0.0) * 1024.0 * 1024.0) as u64),
         symbol_index_includes: config.symbol_index_includes.clone(),
+        hide_ignored: config.hide_ignored,
     }
+}
+
+/// The unified size cap: `max_index_file_mb` MB governs both symbol parsing and
+/// text search; `<= 0` means no limit.
+fn text_cap(config: &Config) -> Option<u64> {
+    (config.max_index_file_mb > 0.0).then(|| (config.max_index_file_mb * 1024.0 * 1024.0) as u64)
 }
 
 fn roots_of(roots: &[PathBuf]) -> IndexRoots {
@@ -350,5 +372,6 @@ fn open_index(roots: &[String], config: &Config, writer: &Arc<Writer>) -> Result
         roots: paths,
         excludes: config.exclude_files.clone(),
         options: options_of(config),
+        max_file_bytes: text_cap(config),
     }))
 }
