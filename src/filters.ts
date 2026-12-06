@@ -131,7 +131,7 @@ export function readConfig(filters: Filters): Config {
   return {
     excludeFiles: (config.get<string[]>("excludeFiles") ?? []).filter((glob) => !filters.disabledGlobs.includes(glob)),
     symbolIndexIncludes: config.get<string[]>("symbolIndexIncludes") ?? [],
-    maxIndexFileMb: config.get<number>("maxIndexFileMb") ?? 2.5,
+    maxIndexFileKb: config.get<number>("maxIndexFileKb") ?? 2500,
     hideIgnored: filters.hideIgnored,
   };
 }

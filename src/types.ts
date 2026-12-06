@@ -11,8 +11,8 @@ export interface Config {
   /** Globs the index and the text search leave out entirely. */
   excludeFiles: string[];
   symbolIndexIncludes: string[];
-  /** The single size limit (MB): above it a file is name-only — no symbols, no text search. */
-  maxIndexFileMb: number;
+  /** The single size limit (KB): above it a file is name-only — no symbols, no text search. */
+  maxIndexFileKb: number;
   /** Prune gitignore-matched files from the index scope (the funnel's gitignore switch). */
   hideIgnored: boolean;
 }

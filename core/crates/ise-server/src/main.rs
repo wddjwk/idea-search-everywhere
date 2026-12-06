@@ -169,7 +169,7 @@ impl Server {
         let config = Config {
             exclude_files: open.excludes.clone(),
             symbol_index_includes: open.options.symbol_index_includes.clone(),
-            max_index_file_mb: open.options.max_symbol_file_bytes.unwrap_or(0) as f64 / (1024.0 * 1024.0),
+            max_index_file_kb: open.options.max_symbol_file_bytes.unwrap_or(0) as f64 / 1024.0,
             hide_ignored: open.options.hide_ignored,
         };
         let cache = cache_dir(&open.roots[0]);
@@ -318,16 +318,16 @@ fn kind_name(kind: SymbolKind) -> String {
 
 fn options_of(config: &Config) -> IndexOptions {
     IndexOptions {
-        max_symbol_file_bytes: Some((config.max_index_file_mb.max(0.0) * 1024.0 * 1024.0) as u64),
+        max_symbol_file_bytes: Some((config.max_index_file_kb.max(0.0) * 1024.0) as u64),
         symbol_index_includes: config.symbol_index_includes.clone(),
         hide_ignored: config.hide_ignored,
     }
 }
 
-/// The unified size cap: `max_index_file_mb` MB governs both symbol parsing and
+/// The unified size cap: `max_index_file_kb` KB governs both symbol parsing and
 /// text search; `<= 0` means no limit.
 fn text_cap(config: &Config) -> Option<u64> {
-    (config.max_index_file_mb > 0.0).then(|| (config.max_index_file_mb * 1024.0 * 1024.0) as u64)
+    (config.max_index_file_kb > 0.0).then(|| (config.max_index_file_kb * 1024.0) as u64)
 }
 
 fn roots_of(roots: &[PathBuf]) -> IndexRoots {

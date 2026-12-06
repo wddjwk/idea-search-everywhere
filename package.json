@@ -2,7 +2,7 @@
   "name": "idea-search-everywhere",
   "displayName": "IDEA Search Everywhere",
   "description": "IntelliJ IDEA's Search Everywhere as a native VS Code quick pick: types, functions, symbols, text, files and actions.",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "publisher": "local",
   "license": "Apache-2.0",
   "engines": {
@@ -141,11 +141,11 @@
           "default": [],
           "markdownDescription": "Globs whose VCS-ignored files still get their symbols parsed. Without them an ignored file is indexed by name only."
         },
-        "ideaSearchEverywhere.maxIndexFileMb": {
+        "ideaSearchEverywhere.maxIndexFileKb": {
           "type": "number",
-          "default": 2.5,
+          "default": 2500,
           "minimum": 0,
-          "markdownDescription": "The single size limit (MB). Files larger than this are name-only: their symbols are not parsed and text search skips them, like IDEA's `idea.max.intellisense.filesize`. `0` means no limit. They are still found by name and can be opened."
+          "markdownDescription": "The single size limit (KB). Files larger than this are name-only: their symbols are not parsed and text search skips them, like IDEA's `idea.max.intellisense.filesize`. `0` means no limit. They are still found by name and can be opened."
         },
         "ideaSearchEverywhere.showInternalCommands": {
           "type": "boolean",

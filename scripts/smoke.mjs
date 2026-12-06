@@ -70,7 +70,7 @@ await request("initialize", {
   roots: [target],
   excludeFiles: [],
   symbolIndexIncludes: [],
-  maxIndexFileMb: 2,
+  maxIndexFileKb: 2500,
 });
 
 for (let i = 0; i < 600; i++) {

@@ -44,7 +44,7 @@
 |---|---|---|
 | `ideaSearchEverywhere.excludeFiles` | `[]` | 要排除的 glob，作用于所有标签页，并且不会进入索引 |
 | `ideaSearchEverywhere.symbolIndexIncludes` | `[]` | 这些 glob 命中的被忽略文件仍然解析符号（不填则只按文件名索引） |
-| `ideaSearchEverywhere.maxIndexFileMb` | `2.5` | 统一的大小上限（MB）：超过它的文件只按文件名索引——不解析符号，文本搜索也跳过（与 IDEA 的 `idea.max.intellisense.filesize` 一致）；`0` 表示不限制。文件仍可按名搜到、可打开 |
+| `ideaSearchEverywhere.maxIndexFileKb` | `2500` | 统一的大小上限（KB）：超过它的文件只按文件名索引——不解析符号，文本搜索也跳过（与 IDEA 的 `idea.max.intellisense.filesize` 一致）；`0` 表示不限制。文件仍可按名搜到、可打开 |
 | `ideaSearchEverywhere.showInternalCommands` | `false` | 「功能」标签页里列出 `_` 开头的内部命令 |
 
 glob 写法：`/` 开头表示锚定在工作区根目录；不含 `/` 的名字在任意层级匹配；`**` 可以跨目录，`*` 和 `?` 不能跨 `/`。文件夹本身也算命中。
