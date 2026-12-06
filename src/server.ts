@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync } from "node:fs";
+import { chmodSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import type {
   Config,
@@ -66,23 +66,47 @@ export class Server {
     this.closed = false;
     const bin = Server.binaryPath(this.extensionPath);
     this.output.appendLine(`starting ${bin}`);
-    this.child = spawn(bin, [], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    // A VSIX carries no executable bit: the file arrives with mode 0644 and the
+    // spawn would fail with EACCES.
+    if (process.platform !== "win32") {
+      try {
+        chmodSync(bin, 0o755);
+      } catch {
+        // A read-only extension folder keeps the mode it came with.
+      }
+    }
+    const child = spawn(bin, [], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    this.child = child;
     let gone: () => void = () => {};
     this.exit = new Promise<void>((resolve) => (gone = resolve));
-    this.child.stdout.setEncoding("utf8");
-    this.child.stdout.on("data", (chunk: string) => this.consume(chunk));
-    this.child.stderr.setEncoding("utf8");
-    this.child.stderr.on("data", (chunk: string) => {
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => this.consume(chunk));
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => {
       for (const line of chunk.split(/\r?\n/)) if (line.trim()) this.output.appendLine(line);
     });
-    this.child.on("exit", (code, signal) => {
-      this.output.appendLine(`exited (code ${code}, signal ${signal})`);
-      const error = new Error(`ise-server exited (code ${code})`);
-      for (const { reject } of this.pending.values()) reject(error);
-      this.pending.clear();
-      this.child = undefined;
+    // Without a listener a failed spawn throws out of the event loop and takes
+    // the activation down with it.
+    child.on("error", (error: Error) => {
+      this.output.appendLine(`spawn failed: ${error.message}`);
+      if (this.child !== child) return;
+      this.fail(new Error(`ise-server could not start: ${error.message}`));
       gone();
     });
+    child.on("exit", (code, signal) => {
+      this.output.appendLine(`exited (code ${code}, signal ${signal})`);
+      // A process stopped for a restart must not answer for the one that replaced it.
+      if (this.child !== child) return;
+      this.fail(new Error(`ise-server exited (code ${code})`));
+      gone();
+    });
+  }
+
+  /** Rejects everything still waiting and forgets the process. */
+  private fail(error: Error): void {
+    for (const { reject } of this.pending.values()) reject(error);
+    this.pending.clear();
+    this.child = undefined;
   }
 
   /** Kills the process; a later `start()` brings a fresh one up. */
@@ -164,8 +188,8 @@ export class Server {
     return this.request("searchFiles", { query, limit, includeIgnored });
   }
 
-  searchDirs(query: string, limit: number): Promise<SearchFilesResult> {
-    return this.request("searchDirs", { query, limit });
+  searchDirs(query: string, limit: number, includeIgnored: boolean): Promise<SearchFilesResult> {
+    return this.request("searchDirs", { query, limit, includeIgnored });
   }
 
   recentFiles(limit: number, includeIgnored: boolean): Promise<{ items: FileRow[] }> {
@@ -176,8 +200,8 @@ export class Server {
     return this.request("searchSymbols", { query, family, limit, includeIgnored });
   }
 
-  textSearch(requestId: string, query: string, limit: number): Promise<TextSearchResult> {
-    return this.request("textSearch", { requestId, query, limit });
+  textSearch(requestId: string, query: string, limit: number, includeIgnored: boolean): Promise<TextSearchResult> {
+    return this.request("textSearch", { requestId, query, limit, includeIgnored });
   }
 
   cancelTextSearch(requestId: string): Promise<void> {

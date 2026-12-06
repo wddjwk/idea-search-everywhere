@@ -179,7 +179,7 @@ impl Server {
     fn search_dirs(&self, params: Value) -> Result<Value, String> {
         let params: SearchParams = parse(params)?;
         let Some(open) = self.open.read().clone() else { return Ok(empty_rows()) };
-        Ok(file_rows(open.index.find_dirs(&params.query, params.limit + 1), params.limit))
+        Ok(file_rows(open.index.find_dirs_with(&params.query, params.limit + 1, params.include_ignored), params.limit))
     }
 
     fn recent_files(&self, params: Value) -> Result<Value, String> {

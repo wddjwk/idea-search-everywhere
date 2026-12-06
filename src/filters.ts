@@ -6,38 +6,30 @@ import type { Config, Section } from "./types";
 export interface Filters {
   /** Globs of `ideaSearchEverywhere.excludeFiles` the funnel switched off. */
   disabledGlobs: string[];
-  hideMarkdown: boolean;
-  hideYaml: boolean;
-  hideJson: boolean;
-  /** Leave the files and symbols `.gitignore` / `.ignore` exclude out of the results. */
+  /** Leave the files, folders, symbols and text `.gitignore` / `.ignore` exclude out of the results. */
   hideIgnored: boolean;
-  /** Sections left out of the results. */
+  /** Sections left out of the All tab; every tab shows its own section. */
   hiddenSections: Section[];
 }
 
 const EMPTY: Filters = {
   disabledGlobs: [],
-  hideMarkdown: false,
-  hideYaml: false,
-  hideJson: false,
   hideIgnored: true,
   hiddenSections: [],
 };
 
 /**
- * Versioned: an earlier build stored the section flags the wrong way round, so
- * whatever it left behind would hide everything again.
+ * Versioned: earlier builds stored the section flags the wrong way round and
+ * carried format checkboxes of their own, so whatever they left behind would
+ * hide the wrong things again.
  */
-const KEY = "ideaSearchEverywhere.filters.v2";
+const KEY = "ideaSearchEverywhere.filters.v3";
 
 export function loadFilters(context: vscode.ExtensionContext): Filters {
   const stored = context.workspaceState.get<Partial<Filters>>(KEY);
   const sections = Array.isArray(stored?.hiddenSections) ? stored.hiddenSections : [];
   return {
     disabledGlobs: Array.isArray(stored?.disabledGlobs) ? stored.disabledGlobs.filter((glob) => typeof glob === "string") : [],
-    hideMarkdown: stored?.hideMarkdown === true,
-    hideYaml: stored?.hideYaml === true,
-    hideJson: stored?.hideJson === true,
     hideIgnored: stored?.hideIgnored !== false,
     hiddenSections: MIXED.filter((section) => sections.includes(section)),
   };
@@ -54,31 +46,6 @@ export function resetFilters(): Filters {
 /** The globs `ideaSearchEverywhere.excludeFiles` lists. */
 export function settingsGlobs(): string[] {
   return vscode.workspace.getConfiguration("ideaSearchEverywhere").get<string[]>("excludeFiles") ?? [];
-}
-
-/** The extensions each documentation format covers. */
-const FORMAT_EXTENSIONS: Readonly<Record<"hideMarkdown" | "hideYaml" | "hideJson", readonly string[]>> = {
-  hideMarkdown: [".md", ".markdown", ".mdx"],
-  hideYaml: [".yaml", ".yml"],
-  hideJson: [".json", ".jsonc", ".json5"],
-};
-
-export const FORMAT_LABEL: Readonly<Record<"hideMarkdown" | "hideYaml" | "hideJson", string>> = {
-  hideMarkdown: "不显示 markdown 文件",
-  hideYaml: "不显示 yaml 文件",
-  hideJson: "不显示 json 文件",
-};
-
-export const FORMAT_KEYS = ["hideMarkdown", "hideYaml", "hideJson"] as const;
-export type FormatKey = (typeof FORMAT_KEYS)[number];
-
-/** Whether the funnel hides `relPath` because of the format it is written in. */
-export function hiddenFormat(relPath: string, filters: Filters): boolean {
-  const lower = relPath.toLowerCase();
-  for (const key of FORMAT_KEYS) {
-    if (filters[key] && FORMAT_EXTENSIONS[key].some((ext) => lower.endsWith(ext))) return true;
-  }
-  return false;
 }
 
 const globMatchers = new Map<string, RegExp | null>();
@@ -166,11 +133,13 @@ export function effectiveExcludes(settings: string[]): string[] {
   return [...new Set(globs)];
 }
 
-/** The configuration the sidecar runs with. */
-export function readConfig(): Config {
+/** The configuration the sidecar runs with; the globs the funnel switched off stay in the index. */
+export function readConfig(disabledGlobs: readonly string[] = []): Config {
   const config = vscode.workspace.getConfiguration("ideaSearchEverywhere");
   return {
-    excludeFiles: effectiveExcludes(config.get<string[]>("excludeFiles") ?? []),
+    excludeFiles: effectiveExcludes(config.get<string[]>("excludeFiles") ?? []).filter(
+      (glob) => !disabledGlobs.includes(glob),
+    ),
     symbolIndexIncludes: config.get<string[]>("symbolIndexIncludes") ?? [],
     maxIndexFileMb: config.get<number>("maxIndexFileMb") ?? 2,
   };
@@ -189,14 +158,14 @@ function item(key: string, label: string, description: string, picked: boolean):
  * only multi-select the extension API offers that reports what was checked
  * (`createQuickPick().onDidChangeSelection` stays silent while boxes are
  * toggled). A checked box means "hide this"; Enter applies it, Escape keeps the
- * filters as they were.
+ * filters as they were. Answers `true` when the user applied the panel.
  */
 export async function showFunnel(
   filters: Filters,
   globs: string[],
   onChange: (next: Filters) => void,
-): Promise<void> {
-  const items: FunnelItem[] = [{ label: "排除的文件 glob", kind: vscode.QuickPickItemKind.Separator }];
+): Promise<boolean> {
+  const items: FunnelItem[] = [{ label: "排除的文件", kind: vscode.QuickPickItemKind.Separator }];
   if (globs.length === 0) {
     items.push({ label: "未配置 ideaSearchEverywhere.excludeFiles", alwaysShow: true });
   } else {
@@ -204,13 +173,10 @@ export async function showFunnel(
       items.push(item(`glob:${glob}`, glob, "settings", !filters.disabledGlobs.includes(glob)));
     }
   }
-  items.push({ label: "不显示的内容", kind: vscode.QuickPickItemKind.Separator });
-  items.push(item("hideIgnored", "忽略 gitignore 文件", "文件与符号页", filters.hideIgnored));
-  for (const key of FORMAT_KEYS) {
-    items.push(item(key, FORMAT_LABEL[key], "文件与文本页", filters[key]));
-  }
+  items.push(item("hideIgnored", "忽略 gitignore 文件", "所有标签页", filters.hideIgnored));
+  items.push({ label: "不在全部中显示", kind: vscode.QuickPickItemKind.Separator });
   for (const section of MIXED) {
-    items.push(item(`section:${section}`, `不显示「${SECTION_TITLE[section]}」`, "整个分组", filters.hiddenSections.includes(section)));
+    items.push(item(`section:${section}`, `不显示「${SECTION_TITLE[section]}」`, "仅「全部」", filters.hiddenSections.includes(section)));
   }
 
   const selected = await vscode.window.showQuickPick(items, {
@@ -218,23 +184,19 @@ export async function showFunnel(
     title: "过滤",
     placeHolder: "勾选要隐藏的项，回车生效",
     matchOnDescription: false,
-    // Clicking back into the editor must not throw the panel away with its boxes.
-    ignoreFocusOut: true,
   });
-  if (!selected) return;
+  if (!selected) return false;
 
   const on = new Set(selected.map((entry) => entry.key).filter((key): key is string => key !== undefined));
   const next: Filters = {
     // A checked glob is one the index applies; an unchecked one is switched off.
     disabledGlobs: globs.filter((glob) => !on.has(`glob:${glob}`)),
-    hideMarkdown: on.has("hideMarkdown"),
-    hideYaml: on.has("hideYaml"),
-    hideJson: on.has("hideJson"),
     hideIgnored: on.has("hideIgnored"),
-    // A checked section is a hidden one.
+    // A checked section is one the All tab leaves out; its own tab still shows it.
     hiddenSections: MIXED.filter((section) => on.has(`section:${section}`)),
   };
-  if (JSON.stringify(next) === JSON.stringify(filters)) return;
+  if (JSON.stringify(next) === JSON.stringify(filters)) return true;
   Object.assign(filters, next);
   onChange(next);
+  return true;
 }

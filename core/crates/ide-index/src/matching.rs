@@ -409,7 +409,14 @@ pub(crate) fn find_files_with(
 
 /// Fuzzy folder search over the folders holding indexed files: folder-name matches beat
 /// path matches; `/` in the query matches the whole path. `rel_path` ends in `/`.
-pub(crate) fn find_dirs(data: &IndexData, query: &str, roots: &[PathBuf], limit: usize) -> Vec<FileMatch> {
+/// `keep` leaves out the folders the caller does not want.
+pub(crate) fn find_dirs(
+    data: &IndexData,
+    query: &str,
+    roots: &[PathBuf],
+    limit: usize,
+    keep: &(dyn Fn(&Path) -> bool + Sync),
+) -> Vec<FileMatch> {
     let q = normalize_file_query(query, roots);
     if limit == 0 || q.is_empty() {
         return Vec::new();
@@ -425,6 +432,9 @@ pub(crate) fn find_dirs(data: &IndexData, query: &str, roots: &[PathBuf], limit:
         .fold(
             || (Vec::new(), Vec::new()),
             |(mut found, mut buf), row: &DirRow| {
+                if !keep(&row.path) {
+                    return (found, buf);
+                }
                 let rel = row.rel(text);
                 let trimmed = &rel[..rel.len() - 1];
                 let name = &trimmed[row.name_start as usize..];
@@ -881,7 +891,7 @@ mod tests {
     }
 
     fn dirs(data: &IndexData, q: &str) -> Vec<String> {
-        find_dirs(data, q, &[], 20).into_iter().map(|m| m.rel_path).collect()
+        find_dirs(data, q, &[], 20, &|_| true).into_iter().map(|m| m.rel_path).collect()
     }
 
     #[test]
@@ -909,7 +919,7 @@ mod tests {
     #[test]
     fn highlights_the_other_separator() {
         let data = index(&["bit-matcher/lib.rs", "docs/token-stream.rs"]);
-        assert_eq!(find_dirs(&data, "bit_matcher", &[], 1)[0].indices, (0..11).collect::<Vec<u32>>());
+        assert_eq!(find_dirs(&data, "bit_matcher", &[], 1, &|_| true)[0].indices, (0..11).collect::<Vec<u32>>());
         let file = &find_files(&data, &Recents::new(&[]), "token_stream", &[], 1)[0];
         assert_eq!(file.indices, (5..17).collect::<Vec<u32>>());
     }

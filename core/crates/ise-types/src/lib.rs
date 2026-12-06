@@ -59,6 +59,9 @@ pub struct TextSearchParams {
     /// How many rows the host wants; the rest is reported through `has_more`.
     #[serde(default = "default_text_limit")]
     pub limit: usize,
+    /// Whether files matched by `.gitignore` / `.ignore` are searched too.
+    #[serde(default)]
+    pub include_ignored: bool,
 }
 
 fn default_text_limit() -> usize {

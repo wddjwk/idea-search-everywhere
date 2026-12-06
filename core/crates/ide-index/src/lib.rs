@@ -112,6 +112,19 @@ pub struct ProjectIndex {
     root: PathBuf,
 }
 
+/// Whether paths are matched by an ignore file; the matchers are built once per
+/// content root and shared by every thread of a search.
+pub struct IgnoredFilter {
+    filter: Arc<filter::PathFilter>,
+    matchers: Mutex<HashMap<PathBuf, ignore::IncrementalIgnore>>,
+}
+
+impl IgnoredFilter {
+    pub fn is_ignored(&self, path: &Path, is_dir: bool) -> bool {
+        self.filter.is_ignored(path, is_dir, &mut self.matchers.lock())
+    }
+}
+
 /// Folders indexed alongside the internal state root.
 #[derive(Clone, Default, PartialEq)]
 pub struct IndexRoots {
@@ -384,7 +397,25 @@ impl ProjectIndex {
 
     /// Fuzzy search for folders that hold indexed files; `rel_path` ends in `/`.
     pub fn find_dirs(&self, query: &str, limit: usize) -> Vec<FileMatch> {
-        matching::find_dirs(&self.shared.data.read(), query, &self.roots(), limit)
+        self.find_dirs_with(query, limit, true)
+    }
+
+    /// [`Self::find_dirs`] leaving out the folders `.gitignore` / `.ignore`
+    /// exclude, unless `include_ignored` asks for them.
+    pub fn find_dirs_with(&self, query: &str, limit: usize, include_ignored: bool) -> Vec<FileMatch> {
+        let d = self.shared.data.read();
+        let ignored = if include_ignored {
+            HashSet::new()
+        } else {
+            self.shared.filter().ignored_dirs(d.dirs_hot.rows.iter().map(|row| row.path.as_path()))
+        };
+        matching::find_dirs(&d, query, &self.roots(), limit, &|path| !ignored.contains(path))
+    }
+
+    /// Whether `.gitignore` / `.ignore` / the repository's exclude file matches a
+    /// path, for the searches that walk the filesystem instead of the index.
+    pub fn ignored_filter(&self) -> IgnoredFilter {
+        IgnoredFilter { filter: self.shared.filter(), matchers: Mutex::new(HashMap::new()) }
     }
 
     /// Fuzzy symbol search; CamelHump aware (`OCo` → `OrderController`).

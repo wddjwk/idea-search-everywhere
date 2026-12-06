@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import type { Filters } from "./filters";
-import { hiddenFormat, hiddenGlob, settingsGlobs } from "./filters";
+import { hiddenGlob, settingsGlobs } from "./filters";
 import { byScore, matchText, mixItems, type Weighted } from "./rank";
 import type { Server } from "./server";
 import { inAllSymbolsSection, MIXED } from "./taxonomy";
@@ -114,7 +114,7 @@ export class Query {
 
   /** Whether the funnel hides a row of this path; the index scope never changes with it. */
   private hidden(relPath: string): boolean {
-    return hiddenFormat(relPath, this.filters) || hiddenGlob(relPath, this.filters, this.globs);
+    return hiddenGlob(relPath, this.filters, this.globs);
   }
 
   private limitFor(section: Section, tab: Tab): number {
@@ -156,7 +156,7 @@ export class Query {
 
     const trimmed = query.trim();
     if (!trimmed) {
-      if ((tab === "all" || tab === "files") && !this.filters.hiddenSections.includes("files")) {
+      if (tab === "files" || (tab === "all" && !this.filters.hiddenSections.includes("files"))) {
         try {
           const { items } = await this.server.recentFiles(RECENT_LIMIT, this.includeIgnored);
           if (!live()) return;
@@ -177,9 +177,8 @@ export class Query {
     if (tab === "all") {
       for (const section of MIXED) if (!this.filters.hiddenSections.includes(section)) wanted.add(section);
     } else {
-      // A hidden section stays hidden on its own tab too: the funnel is not tab-specific.
-      const section = tabSection(tab);
-      if (!this.filters.hiddenSections.includes(section)) wanted.add(section);
+      // The section checkboxes only shape the All tab: a tab of its own always shows.
+      wanted.add(tabSection(tab));
     }
 
     const jobs: Promise<void>[] = [];
@@ -227,7 +226,7 @@ export class Query {
     try {
       const [files, dirs] = await Promise.all([
         this.server.searchFiles(query, limit, this.includeIgnored),
-        this.server.searchDirs(query, limit),
+        this.server.searchDirs(query, limit, this.includeIgnored),
       ]);
       if (!live()) return;
       // Folders rank with the files; on equal scores the file comes first.
@@ -307,7 +306,7 @@ export class Query {
       });
     });
     try {
-      await this.server.textSearch(requestId, query, Math.max(limit, TEXT_FETCH));
+      await this.server.textSearch(requestId, query, Math.max(limit, TEXT_FETCH), this.includeIgnored);
       // A sidecar that goes away mid-search never answers: settle on its exit instead.
       await Promise.race([done, this.server.exited]);
       if (live()) publish();

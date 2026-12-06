@@ -1,5 +1,5 @@
-import { readdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, readdirSync, rmSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import * as vscode from "vscode";
 import { loadFilters, readConfig, resetFilters, saveFilters, type Filters } from "./filters";
 import { Popup, cycleTab, refreshActive } from "./popup";
@@ -25,6 +25,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   void vscode.commands.executeCommand("setContext", "ideaSearchEverywhereActive", false);
   setIconRoot(vscode.Uri.joinPath(context.extensionUri, "icons").fsPath);
   pruneOtherPlatforms(context.extensionPath);
+  pruneOldVersions(context);
   filters = loadFilters(context);
 
   const output = vscode.window.createOutputChannel("IDEA Search Everywhere");
@@ -46,9 +47,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push({ dispose: () => server?.dispose() });
   await startServer(output);
 
-  // The funnel filters rows in the host, so it never touches the index scope.
+  // The funnel filters rows in the host, so a section or gitignore toggle never
+  // touches the index; a glob it switched off leaves the index scope instead.
   const onFilterChange = () => {
     void saveFilters(context, filters);
+    pushConfig();
   };
 
   const open = (tab: Tab) => () => {
@@ -70,6 +73,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand("ideaSearchEverywhere.resetFilters", async () => {
       Object.assign(filters, resetFilters());
       await saveFilters(context, filters);
+      pushConfig();
       refreshActive();
     }),
     vscode.commands.registerCommand("ideaSearchEverywhere.rebuildIndex", () => {
@@ -109,6 +113,35 @@ function pruneOtherPlatforms(extensionPath: string): void {
   }
 }
 
+/**
+ * VS Code unpacks every version into its own `<id>-<version>` folder and never
+ * removes the one it replaced, so each reinstall leaves a full copy behind.
+ * The folders its registry no longer lists are deleted here; the folder it
+ * still points at is left alone, because another window may be running it.
+ */
+function pruneOldVersions(context: vscode.ExtensionContext): void {
+  const parent = dirname(context.extensionPath);
+  const mine = basename(context.extensionPath);
+  const prefix = `${context.extension.id}-`;
+  let registered: Set<string>;
+  try {
+    const entries = JSON.parse(readFileSync(join(parent, "extensions.json"), "utf8")) as Array<{ relativeLocation?: string }>;
+    registered = new Set(entries.map((entry) => entry.relativeLocation).filter((name): name is string => typeof name === "string"));
+  } catch {
+    // Without the registry the folders cannot be told apart from the live ones.
+    return;
+  }
+  try {
+    for (const entry of readdirSync(parent, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !entry.name.startsWith(prefix)) continue;
+      if (entry.name === mine || registered.has(entry.name)) continue;
+      rmSync(join(parent, entry.name), { recursive: true, force: true });
+    }
+  } catch {
+    // A locked folder is left for the next activation.
+  }
+}
+
 export function deactivate(): void {
   server?.dispose();
   server = undefined;
@@ -119,7 +152,7 @@ function showInternalCommands(): boolean {
 }
 
 function pushConfig(): void {
-  void server?.setConfig(readConfig()).catch(() => undefined);
+  void server?.setConfig(readConfig(filters.disabledGlobs)).catch(() => undefined);
 }
 
 async function startServer(output: vscode.OutputChannel): Promise<void> {
@@ -128,9 +161,10 @@ async function startServer(output: vscode.OutputChannel): Promise<void> {
   server.stop();
   server.start();
   try {
-    await server.initialize({ roots: folders.map((folder) => folder.uri.fsPath), ...readConfig() });
+    await server.initialize({ roots: folders.map((folder) => folder.uri.fsPath), ...readConfig(filters.disabledGlobs) });
   } catch (error) {
     output.appendLine(`initialize failed: ${String(error)}`);
+    void vscode.window.showWarningMessage(`IDEA Search Everywhere: 索引服务启动失败（${String(error)}）`);
     return;
   }
   const state = await server.status().catch(() => undefined);

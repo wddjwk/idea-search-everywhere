@@ -34,7 +34,8 @@ pub(crate) fn run(
         // No match budget: the cut is made below, on the ordered list.
         max_matches: u32::MAX,
         context: SearchContext::Any,
-        include_excluded: false,
+        // The funnel's gitignore switch: unchecked, ignored files are read too.
+        include_excluded: params.include_ignored,
         // No size skip either: a match in a large file is still a match.
         skip_large_files: false,
     };
@@ -42,6 +43,9 @@ pub(crate) fn run(
     let files = AtomicU32::new(0);
     let collected: Mutex<Vec<TextRow>> = Mutex::new(Vec::new());
     let mut cancelled = false;
+    // The walk prunes ignored folders but still visits ignored files, so the
+    // funnel's switch needs the classifier on top.
+    let ignored = open.index.ignored_filter();
 
     for root in &open.roots {
         if cancel.is_cancelled() {
@@ -51,7 +55,10 @@ pub(crate) fn run(
         let index = &open.index;
         // The index's own scope decides what is searched: an excluded path is
         // never read, so a large repository's text search stays fast.
-        let filter = |rel: &str| !index.is_excluded(&root.join(rel));
+        let filter = |rel: &str| {
+            let path = root.join(rel);
+            !index.is_excluded(&path) && (params.include_ignored || !ignored.is_ignored(&path, false))
+        };
         let on_file = |file: FileMatches| {
             if cancel.is_cancelled() {
                 return;

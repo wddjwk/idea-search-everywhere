@@ -40,6 +40,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # A warm registry keeps the build off the network, which is what stalls a
+      # cold runner.
       - uses: actions/cache@v4
         with:
           path: |
@@ -49,16 +51,23 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('core/Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
 
-      - name: Build the sidecar, statically linked
+      # musl, not glibc: the sidecar has to run on whatever distribution the
+      # user is on, with no runtime library to match.
+      - name: Install the musl toolchain
         working-directory: core
         run: |
-          cargo build --release -p ise-server --target x86_64-unknown-linux-gnu \
-            --config 'target.x86_64-unknown-linux-gnu.rustflags=["-C","target-feature=+crt-static"]'
+          rustup target add x86_64-unknown-linux-musl
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - name: Build the sidecar
+        working-directory: core
+        run: cargo build --release -p ise-server --target x86_64-unknown-linux-musl
 
       - uses: actions/upload-artifact@v4
         with:
           name: sidecar-linux-x64
-          path: core/target/x86_64-unknown-linux-gnu/release/ise-server
+          path: core/target/x86_64-unknown-linux-musl/release/ise-server
           if-no-files-found: error
 
   # One package for every platform: it carries both binaries, and the extension

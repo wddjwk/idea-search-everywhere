@@ -21,6 +21,8 @@ const SHOW_MORE = "显示更多…";
 
 /** The popup currently on screen; `nextTab` / `previousTab` reach it through here. */
 let active: Popup | undefined;
+/** The last query that ran; the next popup opens on it, selected, with its results. */
+let lastQuery = "";
 
 export function cycleTab(step: number): void {
   if (!active) return;
@@ -91,7 +93,7 @@ export class Popup {
     active = popup;
     // `valueSelection` stays undefined, which selects the whole pre-filled value:
     // typing replaces it.
-    popup.pick.value = value ?? selectedText();
+    popup.pick.value = value ?? (selectedText() || lastQuery);
     popup.pick.show();
     void vscode.commands.executeCommand("setContext", "ideaSearchEverywhereActive", true);
     void popup.run();
@@ -139,6 +141,7 @@ export class Popup {
     const key = `${this.tab}\u0000${this.pick.value}`;
     this.selectFirst = key !== this.answered;
     this.answered = key;
+    if (this.pick.value.trim()) lastQuery = this.pick.value.trim();
     this.pick.busy = true;
     await this.query.run(this.tab, this.pick.value, (settled) => this.render(settled));
   }
@@ -207,13 +210,14 @@ export class Popup {
     // VS Code shows one quick input at a time: the panel below replaces this
     // popup, which is disposed on the way out. Keep the query and bring the
     // popup back with it, so a filter change is visible the moment it applies.
+    // Escape and a click outside close the panel and take the popup with it.
     const { server, filters, showInternalCommands, onFilterChange } = this;
     const current = this.tab;
     const value = this.pick.value;
     const reopen = () => Popup.show(server, filters, showInternalCommands, onFilterChange, current, value);
     if (icon === "filter") {
-      await showFunnel(this.filters, settingsGlobs(), () => this.onFilterChange());
-      reopen();
+      const applied = await showFunnel(this.filters, settingsGlobs(), () => this.onFilterChange());
+      if (applied) reopen();
       return;
     }
     if (icon === "ellipsis") {
@@ -224,7 +228,8 @@ export class Popup {
         ],
         { placeHolder: "更多" },
       );
-      if (choice) await vscode.commands.executeCommand(choice.command);
+      if (!choice) return;
+      await vscode.commands.executeCommand(choice.command);
       reopen();
     }
   }

@@ -1,147 +1,61 @@
-# IDEA Search Everywhere for VS Code
+# IDEA Search Everywhere
 
-IntelliJ IDEA's Search Everywhere as a native VS Code quick pick: one floating
-window that searches types, functions, symbols, text, files and actions.
+把 IntelliJ IDEA 的 **Search Everywhere** 搬到 VS Code：一个悬浮窗，一次搜索类型、函数、符号、文本、文件与功能。
 
-The search engine is **OpenIDEA**'s, vendored from
-<https://github.com/l0ng-ai/openidea> at `f09d51b` (Apache-2.0): `ide-index`
-supplies the matching algorithm and ranking, `ide-search` the text search,
-`ide-language` the tree-sitter outlines, and the icons are its JetBrains assets.
-Only the crates Search Everywhere needs are kept, under `core/crates/`.
+- 索引在独立进程里，不占用编辑器内存；大仓库也能边索引边搜。
+- 悬浮窗浮在编辑器之上，不打开标签页。
+- 排序与匹配算法来自 [OpenIDEA](https://github.com/l0ng-ai/openidea)，图标是 JetBrains 的原版资源。
 
-## Layout
+## 怎么用
 
-```
-core/                  Rust workspace
-  crates/ide-*         vendored OpenIDEA crates (Apache-2.0, see NOTICE-OpenIDEA)
-  crates/ise-types     wire types of the sidecar protocol
-  crates/ise-server    the sidecar: stdio JSON-RPC over ide-index / ide-search
-  languages/           OpenIDEA's language table
-src/                   the VS Code extension
-icons/                 JetBrains symbol icons and file-type icons, light and dark
-scripts/               build, packaging and verification helpers
-```
-
-The extension spawns `ise-server` and talks to it over stdin/stdout, so the
-index never occupies the extension host's memory.
-
-## Building
-
-```sh
-# 1. the sidecar (needs rustc >= 1.96; core/rust-toolchain.toml pins one)
-cd core && cargo build --release -p ise-server
-
-# Linux, statically linked:
-cargo build --release -p ise-server --target x86_64-unknown-linux-gnu \
-  --config 'target.x86_64-unknown-linux-gnu.rustflags=["-C","target-feature=+crt-static"]'
-
-# 2. the extension bundle and one VSIX per platform
-npm install
-npm run package -- win32-x64 linux-x64
-```
-
-`scripts/package.mjs` copies `core/target/release/ise-server[.exe]` into
-`bin/<platform>-<arch>/` and runs `vsce package --target`, so each VSIX carries
-only its own binary. The version comes from the newest `vX.Y.Z` git tag when the
-sources are a checkout, and from `package.json` otherwise.
-
-On a machine whose MSVC toolchain is not on `PATH`, `scripts/msvc-env.mjs` turns
-an environment dump into a shell script cargo can be sourced with.
-
-## Using it
-
-| Tab | Default key | Shows |
+| 标签页 | 默认快捷键 | 搜什么 |
 |---|---|---|
-| 全部 | `shift shift` | the six sections fused |
-| 类型 | `ctrl+shift+n` | classes, interfaces, structs, enums, traits, type aliases, type parameters |
-| 函数 | | functions, methods, constructors, events, operators |
-| 文本 | `ctrl+shift+alt+f` | whole-line matches |
-| 符号 | | every other symbol |
-| 文件 | `ctrl+alt+shift+p` | files and folders |
-| 功能 | `ctrl+shift+alt+a` | commands |
+| 全部 | `Shift Shift` | 六个分组融合后的结果 |
+| 类型 | `Ctrl+Shift+N` | 类、接口、结构体、枚举、trait、类型别名 |
+| 函数 | | 函数、方法、构造器、事件、运算符 |
+| 文本 | `Ctrl+Shift+Alt+F` | 整行匹配 |
+| 符号 | | 字段、属性、变量、常量、模块等其余符号 |
+| 文件 | `Ctrl+Alt+Shift+P` | 文件与文件夹 |
+| 功能 | `Ctrl+Shift+Alt+A` | 命令（等同于命令面板） |
 
-`Tab` / `Shift+Tab` cycle the tabs while the window is open. The funnel button
-filters: it toggles each `ideaSearchEverywhere.excludeFiles` glob, hides
-markdown / yaml / json, and drops whole sections from the All tab. Every
-checkbox applies as it is toggled and is remembered per workspace.
+- 窗口打开时，`Tab` / `Shift+Tab` 在标签页之间切换。
+- 唤起窗口时，如果编辑器里有选中内容，就用它作为搜索词；否则自动带出**上一次的搜索词**并选中，直接输入即可替换，同时列表展示上一次的搜索结果。
+- `Esc` 或点击窗口外的区域直接关闭。
+- 列表底部有「显示更多…」，回车继续加载。
+- 右上角漏斗按钮打开过滤面板，`…` 按钮里可以重建索引、重置过滤器。
 
-A non-empty editor selection pre-fills the query, already selected, so typing
-replaces it. With no selection the window lists the recently opened files.
+## 过滤面板
 
-### Settings
+面板里的勾选框勾上表示**隐藏**，回车生效，按工作区记住。
 
-| Setting | Default | Meaning |
+**排除的文件**（对所有标签页生效）
+
+- `ideaSearchEverywhere.excludeFiles` 里配置的每一条 glob，可以单独开关。
+- 「忽略 gitignore 文件」：勾上后，被 `.gitignore` / `.ignore` 忽略的文件、文件夹、符号与文本内容都不再出现；取消勾选即可看到它们。
+
+**不在全部中显示**（只影响「全部」标签页）
+
+- 勾选某个分组后，它不再出现在「全部」里；直接切到它自己的标签页搜索，照常显示。
+
+## 设置
+
+| 设置项 | 默认值 | 作用 |
 |---|---|---|
-| `ideaSearchEverywhere.excludeFiles` | `[]` | globs kept out of every tab **and** out of the index |
-| `ideaSearchEverywhere.symbolIndexIncludes` | `[]` | globs whose VCS-ignored files still get symbols |
-| `ideaSearchEverywhere.maxIndexFileMb` | `2` | larger files are indexed by name only |
-| `ideaSearchEverywhere.showInternalCommands` | `false` | list `_`-prefixed commands in the Actions tab |
+| `ideaSearchEverywhere.excludeFiles` | `[]` | 要排除的 glob，作用于所有标签页，并且不会进入索引 |
+| `ideaSearchEverywhere.symbolIndexIncludes` | `[]` | 这些 glob 命中的被忽略文件仍然解析符号（不填则只按文件名索引） |
+| `ideaSearchEverywhere.maxIndexFileMb` | `2` | 超过这个大小的文件只按文件名索引 |
+| `ideaSearchEverywhere.showInternalCommands` | `false` | 「功能」标签页里列出 `_` 开头的内部命令 |
 
-Excludes reach the index, so an excluded path is never walked and never
-text-searched. `files.exclude` entries set to `true` are applied the same way.
+glob 写法：`/` 开头表示锚定在工作区根目录；不含 `/` 的名字在任意层级匹配；`**` 可以跨目录，`*` 和 `?` 不能跨 `/`。文件夹本身也算命中。
 
-## How the results are ordered
+`files.exclude` 里设为 `true` 的条目同样生效。
 
-The All tab fuses six sections by weight:
+被排除的路径完全不会进入索引，也不会被文本搜索读取，因此大仓库里排除 `node_modules` 之类的目录能明显加快索引。
 
-* text rows weigh a fixed `350`;
-* type, function, symbol and action rows keep the source's order — an exact name
-  match weighs `4000`, every other row `3000 − position`;
-* file rows are scored by name, then by path with a `-200` penalty.
+## 环境要求
 
-Weights are clamped to be non-increasing inside a section, so fusing only
-interleaves sections and never reorders one. Ties fall back to the fixed
-section order: types, files, functions, symbols, actions, text. The rows are
-interleaved without separators, and the top row is always the selected one.
+VS Code 1.146 及以上。Windows 与 Linux（x64）都支持，安装包会自动清理用不到的那一份。
 
-`src/rank.ts` is OpenIDEA's `model.ts` `mixItems` with that section order;
-`matchText` / `scoreIndices` / `fuzzyMatch` come from its `rank.ts` and
-`ui/match.ts`.
+## 许可
 
-## Deliberate differences from OpenIDEA
-
-| | OpenIDEA | Here | Why |
-|---|---|---|---|
-| `.h` | C | C++ | C++ is a superset of C, so a pure C header keeps its structs and functions while `class Foo {}` is not lost |
-| symbol sources | index + LSP | index only | no language server to start or wait for |
-| ignored folders | listed by name | skipped whole | matches IDEA: an ignored directory is not part of the project |
-| IDL | unsupported | hand-written scanner | DDS IDL has no grammar in OpenIDEA |
-| UI | its own | VS Code quick pick | the window must float over the editor, never open a tab |
-
-The IDL scanner (`core/crates/ide-language/src/syntax/dds.rs`) reads modules,
-structs, unions, enums and their members, interfaces with attributes and
-operations, typedefs, constants and `native` declarations.
-
-## Requirements
-
-VS Code 1.146 or newer: the result rows use `QuickPickItem.resourceUri` for the
-native file icons, and the All tab's order needs `sortByLabel` to be settable.
-
-## Notes
-
-* `sortByLabel` is not in the published typings but the extension host forwards
-  it. Without it VS Code re-sorts the rows by its own label match, so the
-  extension sets it when it is there and marks every item `alwaysShow`.
-* Match highlighting is computed by VS Code; `labelHighlights` cannot be
-  injected through the extension API.
-* The index cache lives in `~/.cache/idea-search-everywhere/<sha256 of the
-  project root, 16 hex chars>/`, so a restart only re-reads what changed.
-* Text search truncates nothing: every matching line of every file is returned,
-  and the host sorts them by path and line, so a query always yields the same
-  list. The list itself is capped by the tab's display limit and "显示更多…".
-* Nothing is drawn when VS Code starts; the window appears on the first hotkey.
-* A text row shows the OpenIDEA icon of the file it sits in; file and folder
-  rows keep VS Code's native icons.
-
-## Verification
-
-```sh
-cd core && cargo test --workspace   # the vendored suites plus the IDL scanner
-npm run verify:icons                # every icon keyword resolves to a file on disk
-node scripts/smoke.mjs <project> <query>…   # drive the sidecar without a VS Code host
-```
-
-## Licence
-
-Apache-2.0. The vendored OpenIDEA crates and the icon assets keep their original
-licence; see `LICENSE-OpenIDEA` and `NOTICE-OpenIDEA`.
+Apache-2.0。内置的 OpenIDEA 代码与图标资源保留其原始许可，详见 `LICENSE-OpenIDEA` 与 `NOTICE-OpenIDEA`。

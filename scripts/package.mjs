@@ -10,7 +10,7 @@
 // elsewhere. Without `--allow-missing` every platform must be there.
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -49,6 +49,9 @@ for (const target of PLATFORMS) {
   const dest = join(root, "bin", target);
   mkdirSync(dest, { recursive: true });
   copyFileSync(source, join(dest, name));
+  // `actions/download-artifact` drops the executable bit, and a VSIX without it
+  // installs a sidecar Linux cannot spawn.
+  chmodSync(join(dest, name), 0o755);
   console.log(`packed ${target} from ${source}`);
   packed++;
 }

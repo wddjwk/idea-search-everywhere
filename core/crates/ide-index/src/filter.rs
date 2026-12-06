@@ -7,8 +7,8 @@
 //! (including project-model outputs and dependencies) are not walked at all.
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
-use ignore::{WalkBuilder, WalkState};
-use std::collections::HashSet;
+use ignore::{IncrementalIgnore, WalkBuilder, WalkState};
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -126,6 +126,16 @@ pub(crate) struct Walked {
 
 pub(crate) fn mtime_of(meta: &std::fs::Metadata) -> u64 {
     meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64)
+}
+
+/// The ignore matcher of one content root, as the walks build it.
+pub(crate) fn ignore_matcher(root: &Path) -> IncrementalIgnore {
+    WalkBuilder::new(root)
+        .hidden(false)
+        .require_git(ide_core::ignored::inside_git_repo(root))
+        .build_matchers()
+        .pop()
+        .expect("one content root")
 }
 
 impl PathFilter {
@@ -289,6 +299,31 @@ impl PathFilter {
         false
     }
 
+    /// Whether an ignore file matches `path`; `matchers` caches one per content root.
+    pub(crate) fn is_ignored(
+        &self,
+        path: &Path,
+        is_dir: bool,
+        matchers: &mut HashMap<PathBuf, IncrementalIgnore>,
+    ) -> bool {
+        let Some((base, _)) = self.base_of(path) else { return false };
+        let Ok(rel) = path.strip_prefix(base) else { return false };
+        matchers.entry(base.to_path_buf()).or_insert_with(|| ignore_matcher(base)).matched(rel, is_dir).is_ignore()
+    }
+
+    /// Which of the folders `paths` an ignore file excludes, with one matcher
+    /// built per content root.
+    pub(crate) fn ignored_dirs<'a>(&self, paths: impl IntoIterator<Item = &'a Path>) -> HashSet<PathBuf> {
+        let mut matchers: HashMap<PathBuf, IncrementalIgnore> = HashMap::new();
+        let mut ignored = HashSet::new();
+        for path in paths {
+            if self.is_ignored(path, true, &mut matchers) {
+                ignored.insert(path.to_path_buf());
+            }
+        }
+        ignored
+    }
+
     /// A filename walk: only explicit exclusions prune directories. Extra roots
     /// inside another root are walked separately, with their own ignore rules.
     fn walker(&self, dir: &Path) -> Option<WalkBuilder> {
@@ -359,12 +394,7 @@ impl PathFilter {
         let Some((root, _)) = self.base_of(dir) else { return Walked::default() };
         // Keep the matcher's root at the content root, even for a watcher scan
         // starting inside an ignored folder, so ancestor rules still apply.
-        let matcher = WalkBuilder::new(root)
-            .hidden(false)
-            .require_git(ide_core::ignored::inside_git_repo(root))
-            .build_matchers()
-            .pop()
-            .expect("one content root");
+        let matcher = ignore_matcher(root);
         let (tx, rx) = mpsc::channel::<(Vec<Found>, Vec<PathBuf>)>();
         builder.max_depth(max_depth).build_parallel().run(|| {
             let mut matcher = matcher.clone();
